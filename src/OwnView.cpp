@@ -282,7 +282,7 @@ namespace {
             return nullptr;
         }
         return static_cast<RE::ThirdPersonState*>(
-            camera->cameraStates[RE::CameraState::kThirdPerson].get());
+            camera->GetRuntimeData().cameraStates[RE::CameraState::kThirdPerson].get());
     }
 
     void RestoreBlurImod() {
@@ -371,7 +371,7 @@ namespace MTB::OwnView {
         // arm finds worldFOV already at the tween's value (90 on two rigs against
         // a gameplay 80), and the close wrote it back as though it were theirs.
         // The bubble hands in the reading its park took before the tween.
-        g_state.worldFOV = a_prior ? a_prior->worldFOV : camera->worldFOV;
+        g_state.worldFOV = a_prior ? a_prior->worldFOV : camera->GetRuntimeData2().worldFOV;
         player->GetGraphVariableBool("IsNPC", g_state.headtrackingWasEnabled);
         for (auto& slot : g_state.ini) {
             slot.setting = iniCol->GetSetting(slot.name);
@@ -502,7 +502,7 @@ namespace MTB::OwnView {
                          sz, boom, MSP::AimPitch(sz, boom, basePitch), basePitch,
                          s.ownViewMountPitch, player->data.angle.x);
         }
-        camera->worldFOV = spiiLook ? g_cov.spiiFov : 90.0f;
+        camera->GetRuntimeData2().worldFOV = spiiLook ? g_cov.spiiFov : 90.0f;
         // Headtracking off while framed (SPIM's own move); the B-3 head pin
         // keeps the head sane when another mod re-drives tracking through
         // our graph tick.
@@ -531,7 +531,7 @@ namespace MTB::OwnView {
                      spiiLook ? "Show Player In Inventory" : "SPIM",
                      a_forcedThirdFromFirst ? "third person forced from first"
                                             : "unmanaged third-person arm",
-                     sx, sy, sz, camera->worldFOV, boom);
+                     sx, sy, sz, camera->GetRuntimeData2().worldFOV, boom);
     }
 
     void Disarm() {
@@ -582,7 +582,7 @@ namespace MTB::OwnView {
             // r52: back to whatever we left - first person for a foot arm,
             // the mount camera for a mounted arm (kFirstPerson was baked in
             // before and dismounted the view on exit).
-            if (auto* prior = camera->cameraStates[g_state.savedStateId].get()) {
+            if (auto* prior = camera->GetRuntimeData().cameraStates[g_state.savedStateId].get()) {
                 camera->SetState(prior);
             }
         }
@@ -635,7 +635,7 @@ namespace MTB::OwnView {
         third->pitchZoomOffset = g_state.pitchZoomOffset;
         third->freeRotation = g_state.freeRotation;
         third->posOffsetExpected = third->posOffsetActual = g_state.posOffsetExpected;
-        camera->worldFOV = g_state.worldFOV;
+        camera->GetRuntimeData2().worldFOV = g_state.worldFOV;
         for (std::size_t i = 0; i < g_state.ini.size(); ++i) {
             if (i != kMouseWheelSlot && g_state.ini[i].setting) {
                 g_state.ini[i].setting->data.f = g_state.ini[i].original;
@@ -690,7 +690,7 @@ namespace MTB::OwnView {
             third->posOffsetExpected = third->posOffsetActual = g_state.posOffsetExpected;
         }
         if (auto* camera = RE::PlayerCamera::GetSingleton()) {
-            camera->worldFOV = g_state.worldFOV;
+            camera->GetRuntimeData2().worldFOV = g_state.worldFOV;
         }
         RestoreBlurImod();  // the imod form is process-global too
         spdlog::info("own view: globals restored on load (camera stack left to the save).");

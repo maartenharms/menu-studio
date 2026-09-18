@@ -198,7 +198,7 @@ namespace {
                 continue;
             }
             auto* prop = geom->GetGeometryRuntimeData()
-                             .properties[RE::BSGeometry::States::kEffect]
+                             .shaderProperty
                              .get();
             if (backup.isLighting) {
                 auto* lighting = static_cast<RE::BSLightingShaderProperty*>(prop);
@@ -333,7 +333,7 @@ namespace {
                 continue;
             }
             auto* prop = geom->GetGeometryRuntimeData()
-                             .properties[RE::BSGeometry::States::kEffect]
+                             .shaderProperty
                              .get();
             if (!prop) {
                 continue;
@@ -364,7 +364,7 @@ namespace {
         RE::BSVisit::TraverseScenegraphGeometries(
             a_piece.node.get(), [&](RE::BSGeometry* a_geom) {
                 auto* prop = a_geom->GetGeometryRuntimeData()
-                                 .properties[RE::BSGeometry::States::kEffect]
+                                 .shaderProperty
                                  .get();
                 if (auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(prop)) {
                     TintBackup backup;
@@ -436,7 +436,7 @@ namespace {
         RE::BSVisit::TraverseScenegraphGeometries(
             a_piece.node.get(), [&](RE::BSGeometry* a_geom) {
                 auto* prop = a_geom->GetGeometryRuntimeData()
-                                 .properties[RE::BSGeometry::States::kEffect]
+                                 .shaderProperty
                                  .get();
                 auto* effect = netimmerse_cast<RE::BSEffectShaderProperty*>(prop);
                 auto* material = effect ? static_cast<RE::BSEffectShaderMaterial*>(
@@ -508,7 +508,7 @@ namespace {
                 continue;
             }
             auto* prop = geom->GetGeometryRuntimeData()
-                             .properties[RE::BSGeometry::States::kEffect]
+                             .shaderProperty
                              .get();
             auto* effect = netimmerse_cast<RE::BSEffectShaderProperty*>(prop);
             auto* material =
@@ -542,7 +542,7 @@ namespace {
             }
             auto* effect = netimmerse_cast<RE::BSEffectShaderProperty*>(
                 geom->GetGeometryRuntimeData()
-                    .properties[RE::BSGeometry::States::kEffect]
+                    .shaderProperty
                     .get());
             auto* material =
                 effect ? static_cast<RE::BSEffectShaderMaterial*>(effect->material) : nullptr;
@@ -565,7 +565,7 @@ namespace {
             return 0.0f;
         }
         auto* camera = RE::PlayerCamera::GetSingleton();
-        const float camYaw = camera ? camera->yaw : 0.0f;
+        const float camYaw = camera ? camera->GetRuntimeData2().yaw : 0.0f;
         return camYaw * 57.2957795f + a_cfg.backgroundYawOffset;
     }
 
@@ -822,8 +822,8 @@ namespace MTB::Backdrop {
                         const char* rtti = a_geom->GetRTTI() && a_geom->GetRTTI()->name
                                                ? a_geom->GetRTTI()->name : "?";
                         auto& rt = a_geom->GetGeometryRuntimeData();
-                        auto* effectProp = rt.properties[RE::BSGeometry::States::kEffect].get();
-                        auto* shaderProp = rt.properties[RE::BSGeometry::States::kProperty].get();
+                        auto* effectProp = rt.shaderProperty.get();
+                        auto* shaderProp = rt.alphaProperty.get();
                         const char* effectRtti =
                             effectProp && effectProp->GetRTTI() && effectProp->GetRTTI()->name
                                 ? effectProp->GetRTTI()->name : "NONE";

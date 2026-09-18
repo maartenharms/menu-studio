@@ -24,7 +24,7 @@ namespace RE {
 // the parts that decide whether a camera is sane are tested off-engine.
 namespace MTB::StudioCamera {
 
-    // SKSEPlugin_Load, after AllocTrampoline and VersionCheck::Run. Re-stamps
+    // SKSEPlugin_Load, after SKSE::Init and VersionCheck::Run. Re-stamps
     // our transform behind every door into the body that writes cameraRoot:
     // the vtable slot for virtual callers (all of SE), plus the two
     // devirtualized call sites AE compiled into the per-frame path.

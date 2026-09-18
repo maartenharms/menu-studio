@@ -113,6 +113,14 @@ namespace {
         { "ContainerMenu", "Container###bubbleContainerMenu" },
     } };
 
+    // Draws left on the lightbulb's request to land on the Lighting tab at the
+    // studio rig (RequestLightingTab). Three, because the first draw only
+    // QUEUES the tab selection and the second is the one that draws the tab
+    // and can scroll it; the third is slack for a frame the popup spends
+    // appearing. Counted down at the end of every draw, so a request that
+    // never met an open panel is spent all the same.
+    int g_lightingTabFrames = 0;
+
     // The panel body. FLICK's Combo is the array form only (no SMF-style
     // callback), and the preset .name fields are const char*, so each preset
     // combo gathers its names into a temp vector.
@@ -145,7 +153,10 @@ namespace {
                                  bool a_clockOwnsColours) {
             dirty |= FUCK::Checkbox("Studio rig (key / fill / rim lights)",
                                     &cfg.studioRig);
-            Tip("Key, fill and rim lights on your character, like a photo studio");
+            Tip("Key, fill and rim lights on your character, like a photo studio. "
+                "Left Ctrl in a menu, or the lightbulb on the button strip, "
+                "switches them off and on for this game session without touching "
+                "this setting");
             if (cfg.studioRig) {
                 dirty |= FUCK::Checkbox("Also light your character in Off and Scene view",
                                         &cfg.rigWithoutSpace);
@@ -264,7 +275,16 @@ namespace {
                 dirty = true;
             }
             Tip("Hands these menus back to Skyrim Souls and keeps them live, with no "
-                "studio and nothing frozen to pose against");
+                "studio and nothing frozen to pose against. The button strip and its "
+                "gear stay on them, so this tab stays within reach");
+            // ⚠ SAID ON THE PAGE, NOT ONLY ON HOVER. Field, 1.1.7: a player
+            // ticked this, the studio went quiet as designed, and the strip went
+            // with it, gear included; nothing on screen said the two were one
+            // decision, and a reinstall was the only way back. The strip stays
+            // now (ActionBar's dormant draw state), and this line says what the
+            // tick switches off before anyone ticks it.
+            FUCK::TextWrapped("Ticked, the studio is off in those menus. The button "
+                              "strip and its gear stay, so you can come back here.");
 
             // §4b per-menu split. The studio needs a frozen scene and Souls
             // exists to keep menus live, so no single menu can be both - but
@@ -641,7 +661,8 @@ namespace {
                                       "%.2f")) {
                     dirty = true;
                 }
-                Tip("Where the strip sits from the left edge of the screen");
+                Tip("Where the strip's corner button sits, from the left edge of "
+                    "the screen. The other buttons run leftward from it");
                 if (FUCK::SliderFloat("Buttons down", &cfg.actionBarY, 0.0f, 0.95f,
                                       "%.2f")) {
                     dirty = true;
@@ -1107,6 +1128,11 @@ namespace {
         }
 
         FUCK::SeparatorText("Studio rig");
+        if (g_lightingTabFrames > 0) {
+            // The heading to the top of the scroll box, so the rig's own
+            // controls are what the right click lands on.
+            FUCK::SetScrollHereY(0.0f);
+        }
         drawRig(look, cfg.matchTimeAndSeason);
         // A screen grade, so it is safe with the world running for the same
         // reason the rig is: it hides nothing. That is also why both survive on
@@ -1137,7 +1163,11 @@ namespace {
                 drawScene();
                 FUCK::EndTabItem();
             }
-            if (FUCK::BeginTabItem("Lighting")) {
+            // Selected programmatically while the lightbulb's request stands;
+            // ImGui honours the flag on the next frame, hence the budget.
+            if (FUCK::BeginTabItem("Lighting", g_lightingTabFrames > 0
+                                                   ? ImGuiTabItemFlags_SetSelected
+                                                   : 0)) {
                 drawLighting();
                 FUCK::EndTabItem();
             }
@@ -1162,6 +1192,9 @@ namespace {
 
         if (dirty) {
             cfg.Save();
+        }
+        if (g_lightingTabFrames > 0) {
+            --g_lightingTabFrames;
         }
     }
 
@@ -1217,4 +1250,6 @@ namespace MTB::SettingsUI {
     // saved-position fights, and the empty panel that came of moving a window
     // mid-append - since a popup opens where it was asked for and sizes itself.
     void DrawPanelBody() { DrawPanel(); }
+
+    void RequestLightingTab() { g_lightingTabFrames = 3; }
 }

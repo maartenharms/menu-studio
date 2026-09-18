@@ -585,6 +585,16 @@ namespace MTB::StudioRig {
         }
     }
 
+    void ToggleThisSession(const char* a_source) {
+        auto& cfg = MTB::Settings::GetSingleton();
+        cfg.rigOffThisSession = !cfg.rigOffThisSession;
+        spdlog::info("studio rig: {} turned the studio lights {} for this game session "
+                     "(bStudioRig stays {}; the next armed tick applies it, and the "
+                     "lights are back at the next game start).",
+                     a_source, cfg.rigOffThisSession ? "OFF" : "ON",
+                     cfg.studioRig ? "on" : "off");
+    }
+
     void Remove() {
         if (!g_rigUp) {
             g_ssnHold.reset();

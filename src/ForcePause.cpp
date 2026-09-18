@@ -165,10 +165,10 @@ namespace {
         if (!main) {
             return;
         }
-        if (g_freezeHeld || main->freezeTime) {
+        if (g_freezeHeld || main->GetRuntimeData().freezeTime) {
             return;  // already holding, or someone else's freeze - never stack
         }
-        main->freezeTime = true;
+        main->GetRuntimeData().freezeTime = true;
         g_freezeHeld = true;
         spdlog::info("ForcePause: holding Main::freezeTime ({}): Souls-live menu, "
                      "world frozen without touching menu flags.",
@@ -184,7 +184,7 @@ namespace {
         }
         g_freezeHeld = false;
         if (auto* main = RE::Main::GetSingleton()) {
-            main->freezeTime = false;
+            main->GetRuntimeData().freezeTime = false;
         }
         spdlog::info("ForcePause: released Main::freezeTime ({}).", a_why);
     }

@@ -13,7 +13,7 @@ namespace MTB {
     // raw orbit translation. Both leave the camera where the orbit math put it.
     // Gameplay is untouched - outside the bubble the original always runs.
     namespace CameraGate {
-        void Install();  // SKSEPlugin_Load, after AllocTrampoline
+        void Install();  // SKSEPlugin_Load, after SKSE::Init
 
         // ⚠⚠ HOLD THE GATE OPEN ACROSS ONE DELIBERATE CAMERA REBUILD, because
         // the arm edge cannot wait for the pause it just asked for. The freeze

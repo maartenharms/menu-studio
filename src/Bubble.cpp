@@ -25,6 +25,7 @@
 #include "MovementArmPolicy.h"
 #include "Offsets.h"
 #include "OwnView.h"
+#include "RigLampPolicy.h"
 #include "RotationOwnershipPolicy.h"
 #include "SceneTint.h"
 #include "Settings.h"
@@ -44,6 +45,18 @@
 #include <cmath>
 
 namespace {
+    // The blink machine's stage, read and written as the integer the engine
+    // keeps at +0x200: 0 is the delay between blinks, the only stage this
+    // file ever writes. The library models it as an enum class now, so
+    // these two keep the integer logic below as it was.
+    int BlinkStage(const RE::BSFaceGenAnimationData& a_face) {
+        return static_cast<int>(a_face.eyesBlinkingStage);
+    }
+
+    void SetBlinkWaiting(RE::BSFaceGenAnimationData& a_face) {
+        a_face.eyesBlinkingStage = RE::BSFaceGenAnimationData::EyesBlinkingStage::BlinkDelay;
+    }
+
     // Zero a menu's Scaleform root alpha, and put it back. AS2 _alpha is 0..100.
     //
     // ⚠⚠ THIS REPLACED A kHide ON HUDMenu AND THE FIELD IS WHY. The comment
@@ -735,6 +748,17 @@ namespace {
                         bubble.HandleCameraInput(e);
                     }
                 }
+                // 1.1.7: Left Ctrl's tap, read here for the camera's reason:
+                // inside Fitting Room's editor the pointer sits over a FLICK
+                // window and the sink below this sees nothing. Gated inside,
+                // on the session rather than the pause, because that editor
+                // keeps the world running.
+                if (MTB::Bubble::OpenMenuCount() > 0) {
+                    auto& bubble = MTB::Bubble::GetSingleton();
+                    for (auto* e = *a_events; e; e = e->next) {
+                        bubble.HandleRigKeyInput(e);
+                    }
+                }
             }
             func(a_source, a_events);
         }
@@ -869,7 +893,7 @@ namespace {
             return nullptr;
         }
         return static_cast<RE::ThirdPersonState*>(
-            camera->cameraStates[RE::CameraState::kThirdPerson].get());
+            camera->GetRuntimeData().cameraStates[RE::CameraState::kThirdPerson].get());
     }
 
     // F-14 v3: SPIM's own inspect-mode gate - the right stick belongs to
@@ -996,10 +1020,10 @@ namespace {
         if (!a_face) {
             return true;  // nothing to hold
         }
-        if (a_face->unk200 != 0) {
+        if (BlinkStage(*a_face) != 0) {
             return false;  // mid-blink or parked in a look-hold
         }
-        const auto& lids = a_face->unk100;
+        const auto& lids = a_face->modifier3;
         if (!lids.values || lids.count < 2) {
             return true;
         }
@@ -1236,7 +1260,7 @@ namespace MTB {
                 // and the camera. Only a usable reading knows the real number.
                 prior = OwnView::PriorCamera{
                     .stateId = returnTo,
-                    .worldFOV = readingUsable ? preMenuFov_ : camera->worldFOV,
+                    .worldFOV = readingUsable ? preMenuFov_ : camera->GetRuntimeData2().worldFOV,
                 };
                 spdlog::info("own view: the arm found {} and that is not a state to hand "
                              "back; the close returns to {} at fov {:.1f} ({}).",
@@ -1668,7 +1692,7 @@ namespace MTB {
         }
         if (preMenuFovValid_) {
             if (auto* camera = RE::PlayerCamera::GetSingleton()) {
-                camera->worldFOV = preMenuFov_;
+                camera->GetRuntimeData2().worldFOV = preMenuFov_;
             }
         }
         preMenuFreeRotValid_ = false;
@@ -2413,7 +2437,7 @@ namespace MTB {
         // only as good as where it starts counting.
         if (preMenuFovValid_) {
             if (auto* camera = RE::PlayerCamera::GetSingleton()) {
-                const float now = camera->worldFOV;
+                const float now = camera->GetRuntimeData2().worldFOV;
                 const auto  plan = RotationOwnershipPolicy::ChooseScalarRestore(
                     preMenuFovValid_, preMenuFov_, now,
                     RotationOwnershipPolicy::kFovEpsilon);
@@ -2424,7 +2448,7 @@ namespace MTB {
                     spdlog::info("rotation park: the field of view handed back "
                                  "{:.1f} -> {:.1f}.",
                                  now, plan.value);
-                    camera->worldFOV = plan.value;
+                    camera->GetRuntimeData2().worldFOV = plan.value;
                 } else if (plan.restore) {
                     spdlog::info("rotation park: FOV WITHHELD (moved since the "
                                  "close, its owner restored it): live {:.1f}, "
@@ -2504,7 +2528,7 @@ namespace MTB {
             auto*       camera = RE::PlayerCamera::GetSingleton();
             auto*       pc = RE::PlayerCharacter::GetSingleton();
             auto*       tps = ThirdPersonSlotState();
-            const float liveFov = camera ? camera->worldFOV : 0.0f;
+            const float liveFov = camera ? camera->GetRuntimeData2().worldFOV : 0.0f;
             const float liveFreeRot = tps ? tps->freeRotation.x : 0.0f;
             const float livePitch = pc ? pc->data.angle.x : 0.0f;
             const float liveZoom = tps ? tps->targetZoomOffset : 0.0f;
@@ -2853,7 +2877,7 @@ namespace MTB {
         }
         auto* main = RE::Main::GetSingleton();
         auto* ui = RE::UI::GetSingleton();
-        return (main && main->freezeTime) || (ui && ui->GameIsPaused());
+        return (main && main->GetRuntimeData().freezeTime) || (ui && ui->GameIsPaused());
     }
 
     bool Bubble::ShouldShowTryOnPrompt() const {
@@ -3010,6 +3034,51 @@ namespace MTB {
         }
     }
 
+    // Left Ctrl as a TAP, upstream of FLICK. RigLampPolicy.h says why it is
+    // neither the down edge nor gated on the pause: Fitting Room's editor
+    // keeps the world running and uses Ctrl as a modifier (Ctrl+Z, Ctrl+Y).
+    // Never swallows anything: the event goes on to FLICK and the game
+    // untouched.
+    void Bubble::HandleRigKeyInput(RE::InputEvent* a_event) {
+        const auto* button = a_event ? a_event->AsButtonEvent() : nullptr;
+        if (!button) {
+            return;
+        }
+        const auto device = button->device.get();
+        if (device != RE::INPUT_DEVICE::kKeyboard && device != RE::INPUT_DEVICE::kMouse) {
+            return;
+        }
+        const bool leftControl =
+            device == RE::INPUT_DEVICE::kKeyboard &&
+            button->GetIDCode() ==
+                static_cast<std::uint32_t>(RE::BSWin32KeyboardDevice::Key::kLeftControl);
+        if (!leftControl) {
+            // Any other key or mouse button going down turns the held Ctrl
+            // into a chord (Ctrl+Z, Ctrl+click, Ctrl+wheel). Repeats and
+            // releases are not edges and change nothing.
+            if (button->IsDown()) {
+                rigTap_ = RigLampPolicy::OnOtherDown(rigTap_);
+            }
+            return;
+        }
+        const auto& cfg = Settings::GetSingleton();
+        const RigLampPolicy::TapFacts facts{
+            .sessionLive = OpenMenuCount() > 0 &&
+                           (StudioSessionEntered() || cfg.liveStudioActive),
+            .raceMenuOpen = raceMenuOpen_.load(),
+            .lampVisible = RigLampPolicy::ChooseLamp(cfg.RigLampFacts()).visible,
+        };
+        if (button->IsDown()) {
+            rigTap_ = RigLampPolicy::OnControlDown(facts);
+        } else if (button->IsUp()) {
+            const auto verdict = RigLampPolicy::OnControlUp(rigTap_, facts);
+            rigTap_ = verdict.state;
+            if (verdict.toggle) {
+                StudioRig::ToggleThisSession("Left Ctrl");
+            }
+        }
+    }
+
     RE::BSEventNotifyControl Bubble::ProcessEvent(RE::InputEvent* const* a_event,
                                                   RE::BSTEventSource<RE::InputEvent*>*) {
         // F-14: right-drag spins the PREVIEW BODY. The log proved the SPII
@@ -3051,6 +3120,13 @@ namespace MTB {
             StudioSessionEntered()) {
             for (auto* event = *a_event; event; event = event->next) {
                 HandleCameraInput(event);
+            }
+        }
+        // The Left Ctrl tap's fallback, same rule: the tap upstream is its
+        // real source, and this loop only runs where that site is missing.
+        if (!InputTapHook::installed && OpenMenuCount() > 0) {
+            for (auto* event = *a_event; event; event = event->next) {
+                HandleRigKeyInput(event);
             }
         }
         if (!IsBubbleActive() || raceMenuOpen_.load()) {
@@ -3266,7 +3342,7 @@ namespace MTB {
         preMenuPitch_ = player->data.angle.x;
         preMenuPitchValid_ = true;
         if (auto* camera = RE::PlayerCamera::GetSingleton()) {
-            preMenuFov_ = camera->worldFOV;
+            preMenuFov_ = camera->GetRuntimeData2().worldFOV;
             preMenuFovValid_ = true;
             // ⚠ WHOSE CAMERA WAS ACTUALLY CURRENT AT THIS INSTANT. A menu
             // reached through the tween menu (which is what Tab does, and a
@@ -3349,7 +3425,7 @@ namespace MTB {
             s.weaponDrawn = stance.drawn;
         }
         s.pitch = player->data.angle.x;
-        s.fov = camera->worldFOV;
+        s.fov = camera->GetRuntimeData2().worldFOV;
         s.cameraState = static_cast<int>(camera->currentState->id);
         s.valid = true;
         lastGameplay_ = s;
@@ -3399,7 +3475,7 @@ namespace MTB {
             preTween_.weaponDrawn = stance.drawn;
         }
         preTween_.pitch = player->data.angle.x;
-        preTween_.fov = camera->worldFOV;
+        preTween_.fov = camera->GetRuntimeData2().worldFOV;
         preTween_.cameraState =
             camera->currentState ? static_cast<int>(camera->currentState->id) : -1;
         preTween_.valid = true;
@@ -3839,7 +3915,7 @@ namespace MTB {
                     atClosePitch_ = pc->data.angle.x;
                 }
                 if (auto* camera = RE::PlayerCamera::GetSingleton()) {
-                    atCloseFov_ = camera->worldFOV;
+                    atCloseFov_ = camera->GetRuntimeData2().worldFOV;
                 }
                 StudioLight::RestoreSkyModeEarly();
                 // r50: with hold 0 the cut happens IN THIS CALL STACK -
@@ -3921,7 +3997,7 @@ namespace MTB {
                 auto*       camera = RE::PlayerCamera::GetSingleton();
                 auto*       pc = RE::PlayerCharacter::GetSingleton();
                 auto*       tps = ThirdPersonSlotState();
-                const float liveFov = camera ? camera->worldFOV : 0.0f;
+                const float liveFov = camera ? camera->GetRuntimeData2().worldFOV : 0.0f;
                 const float liveFreeRot = tps ? tps->freeRotation.x : 0.0f;
                 const float livePitch = pc ? pc->data.angle.x : 0.0f;
                 spdlog::warn(
@@ -4401,7 +4477,7 @@ namespace MTB {
         // Here it could never settle a menu that had already left the stack.)
 
         auto* ui = RE::UI::GetSingleton();
-        const bool paused = a_main->freezeTime || (ui && ui->GameIsPaused());
+        const bool paused = a_main->GetRuntimeData().freezeTime || (ui && ui->GameIsPaused());
 
         // r18 - THE ARM DECISION IS LATCHED PER SESSION, NOT POLLED PER FRAME.
         //
@@ -4645,7 +4721,9 @@ namespace MTB {
                 // the whole time, which is why this needed the CODE read and not
                 // another round of looking at the log.
                 Transition::Snap(1.0f);
-                if (Settings::GetSingleton().studioRig) {
+                // Through the predicate, not the raw setting, or this line says
+                // the rig stays on while Left Ctrl has it off for the session.
+                if (Settings::GetSingleton().RigAllowed()) {
                     spdlog::info("Live studio: menu is unpaused, so the void and the drives "
                                  "stay out, but the studio rig stays on the character "
                                  "(bStudioInLiveMenus, fade snapped to 1).");
@@ -5073,16 +5151,16 @@ namespace MTB {
                         };
                         float phonMax = 0.0f;
                         for (std::uint32_t i = 0;
-                             face->unk140.values && i < face->unk140.count; ++i) {
+                             face->phoneme3.values && i < face->phoneme3.count; ++i) {
                             phonMax = (std::max)(phonMax,
-                                                 std::fabs(face->unk140.values[i]));
+                                                 std::fabs(face->phoneme3.values[i]));
                         }
                         spdlog::info(
                             "face live: caught machine={} delay={:.2f} | composed "
                             "lids L/R={:.2f}/{:.2f} gaze8={:.2f} phonMax={:.2f} | "
                             "exprOverride={} eyesClosed21A={}",
-                            face->unk200, face->blinkDelay, val(face->unk100, 0),
-                            val(face->unk100, 1), val(face->unk100, 8), phonMax,
+                            BlinkStage(*face), face->eyesBlinkingTimer, val(face->modifier3, 0),
+                            val(face->modifier3, 1), val(face->modifier3, 8), phonMax,
                             face->exprOverride, face->unk21A);
 
                         // F-16 r3 (user: "when we open the menu when they mid
@@ -5118,12 +5196,12 @@ namespace MTB {
                         // that flag is up (the engine's eyes-shut hold, e.g. a
                         // sleeping actor), so forcing those eyes open would
                         // fight a deliberate engine state.
-                        const bool lidsShut = val(face->unk100, 0) > 0.05f ||
-                                              val(face->unk100, 1) > 0.05f;
-                        if (!face->unk21A && (lidsShut || face->unk200 != 0)) {
-                            const int  caughtState = face->unk200;
-                            face->unk200 = 0;  // waiting: the machine stops writing lids
-                            if (auto& comp = face->unk100;
+                        const bool lidsShut = val(face->modifier3, 0) > 0.05f ||
+                                              val(face->modifier3, 1) > 0.05f;
+                        if (!face->unk21A && (lidsShut || BlinkStage(*face) != 0)) {
+                            const int  caughtState = BlinkStage(*face);
+                            SetBlinkWaiting(*face);  // waiting: the machine stops writing lids
+                            if (auto& comp = face->modifier3;
                                 comp.values && comp.count > 1) {
                                 comp.values[0] = 0.0f;
                                 comp.values[1] = 0.0f;
@@ -5134,13 +5212,13 @@ namespace MTB {
                                 mod.SetValue(0, 0.0f);
                                 mod.SetValue(1, 0.0f);
                             }
-                            if (face->blinkDelay < 0.6f) {
-                                face->blinkDelay = 0.6f;
+                            if (face->eyesBlinkingTimer < 0.6f) {
+                                face->eyesBlinkingTimer = 0.6f;
                             }
                             spdlog::info("face live: menu opened mid-blink "
                                          "(machine state {}): eyes released open; "
                                          "natural blinking resumes in {:.2f}s.",
-                                         caughtState, face->blinkDelay);
+                                         caughtState, face->eyesBlinkingTimer);
                         }
                     }
                 }
@@ -5562,13 +5640,13 @@ namespace MTB {
                     // blink close - one close-open cycle wipes it and ends
                     // eyes-open. One-shot by construction (post-blink lids
                     // are 0, the condition dies).
-                    if (face->unk200 == 0) {
+                    if (BlinkStage(*face) == 0) {
                         zeroBlinks();  // input hygiene: no recompose resurrection
-                        if (const auto& comp = face->unk100;
+                        if (const auto& comp = face->modifier3;
                             comp.values && comp.count > 1 &&
                             (comp.values[0] > 0.05f || comp.values[1] > 0.05f) &&
-                            face->blinkDelay > 0.3f) {
-                            face->blinkDelay = 0.1f;
+                            face->eyesBlinkingTimer > 0.3f) {
+                            face->eyesBlinkingTimer = 0.1f;
                             spdlog::debug("face live: composed lid residue, "
                                           "wipe blink pulled close.");
                         }
@@ -5600,8 +5678,8 @@ namespace MTB {
                         // supposed to reached bDelay 7.5 s, proving the cap
                         // never applied). blinkCaps_ is that testimony.
                         if (Settings::GetSingleton().blinkStressTest &&
-                            face->blinkDelay > 0.5f) {
-                            face->blinkDelay = 0.5f;
+                            face->eyesBlinkingTimer > 0.5f) {
+                            face->eyesBlinkingTimer = 0.5f;
                             ++blinkCaps_;
                         }
                     }
@@ -5633,9 +5711,9 @@ namespace MTB {
                             }
                         }
                     };
-                    settle(face->unk100, 8, 11);
-                    if (face->unk140.count > 0) {
-                        settle(face->unk140, 0, face->unk140.count - 1);
+                    settle(face->modifier3, 8, 11);
+                    if (face->phoneme3.count > 0) {
+                        settle(face->phoneme3, 0, face->phoneme3.count - 1);
                     }
                     // Input phonemes: cleared so a later recompose can't
                     // resurrect the caught mouth (the frozen writer re-drives
@@ -5659,8 +5737,8 @@ namespace MTB {
                     // every Update (baked before any post-zero could clean
                     // it). The r32-r34 "still blinking" was OUR OWN pin.
                     // State 0 + fat timer = the machine idles silently.
-                    face->unk200 = 0;         // blink state: WAITING
-                    face->blinkDelay = 2.0f;  // its countdown, never reaches 0
+                    SetBlinkWaiting(*face);         // blink state: WAITING
+                    face->eyesBlinkingTimer = 2.0f;  // its countdown, never reaches 0
                     zeroBlinks();
                 }
                 // ⚠ 0.7.1 - THE MIRROR STOPPED HALFWAY, AND THAT WAS THE WHOLE
@@ -5751,7 +5829,7 @@ namespace MTB {
                 // Sampled AFTER Update, so these are the states the machine
                 // actually advanced through on our dt.
                 {
-                    const int st = static_cast<int>(face->unk200);
+                    const int st = BlinkStage(*face);
                     if (blinkStatePrev_ != 1 && st == 1) {
                         ++blinkStarts_;
                     }
@@ -5759,7 +5837,7 @@ namespace MTB {
                         ++blinkCompletes_;
                     }
                     blinkStatePrev_ = st;
-                    if (const auto& comp = face->unk100;
+                    if (const auto& comp = face->modifier3;
                         comp.values && comp.count > 1 && comp.values[0] > blinkLidPeak_) {
                         blinkLidPeak_ = comp.values[0];
                     }
@@ -6054,16 +6132,16 @@ namespace MTB {
                 if (face->modifierKeyFrame.values && face->modifierKeyFrame.count > 0) {
                     blinkL = face->modifierKeyFrame.values[0];
                 }
-                blinkDelay = face->blinkDelay;
-                blinkState = face->unk200;
-                if (face->unk100.values && face->unk100.count > 8) {
-                    cLidL = face->unk100.values[0];
-                    cGaze8 = face->unk100.values[8];
+                blinkDelay = face->eyesBlinkingTimer;
+                blinkState = BlinkStage(*face);
+                if (face->modifier3.values && face->modifier3.count > 8) {
+                    cLidL = face->modifier3.values[0];
+                    cGaze8 = face->modifier3.values[8];
                 }
                 cPhonMax = 0.0f;
                 for (std::uint32_t i = 0;
-                     face->unk140.values && i < face->unk140.count; ++i) {
-                    cPhonMax = (std::max)(cPhonMax, std::fabs(face->unk140.values[i]));
+                     face->phoneme3.values && i < face->phoneme3.count; ++i) {
+                    cPhonMax = (std::max)(cPhonMax, std::fabs(face->phoneme3.values[i]));
                 }
             }
         }
@@ -6075,7 +6153,7 @@ namespace MTB {
             "blinkL={:.2f} bDelay={:.1f} bState={} cLid={:.2f} cGaze8={:.2f} "
             "cPhon={:.2f}",
             armedTicks_, a_dt, *g_slowDt.get(), *g_realDt.get(), *g_dtVariant3.get(),
-            a_main->freezeTime, ui ? ui->numPausesGame : std::uint32_t(0xFFFF),
+            a_main->GetRuntimeData().freezeTime, ui ? ui->numPausesGame : std::uint32_t(0xFFFF),
             a_paused, FsmpDrive::IsAvailable(), CbpcDrive::IsAvailable(), camId,
             camPos.x, camPos.y, camPos.z, freeRotX, freeRotY, freeRotEnabled, animDriven,
             heading, armedHeading_, spinYaw_, spinTarget_, freeRotArm_, Transition::Value(),

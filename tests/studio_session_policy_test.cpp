@@ -273,6 +273,19 @@ int main() {
         CHECK(P::kReposeFrames > 0);
     }
 
+    // The action bar's window: a visible bubble draws it; a dormant session
+    // (Skyrim Souls kept the menu live) draws it with any tile at all, the
+    // gear included; the owner-context gate draws it only for other mods'
+    // tiles; nothing else draws it.
+    {
+        CHECK(P::StripShows(true, false, false, false, false));
+        CHECK(P::StripShows(false, false, true, false, true));    // dormant, the gear alone
+        CHECK(!P::StripShows(false, false, true, false, false));  // dormant, nothing to draw
+        CHECK(P::StripShows(false, true, false, true, true));     // gated, an external tile
+        CHECK(!P::StripShows(false, true, false, false, true));   // gated, only our own tiles
+        CHECK(!P::StripShows(false, false, false, true, true));   // no bubble, no gate, no session
+    }
+
     if (g_failures == 0) {
         std::printf("studio session policy tests passed\n");
     }

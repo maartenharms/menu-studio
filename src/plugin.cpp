@@ -5,6 +5,9 @@
 // PCH.h's comment claims RE/Skyrim.h pulls in <Windows.h>; it does not bring in
 // these types here, so include it explicitly rather than trusting the comment.
 #include <Windows.h>
+
+#include <ctime>   // LocalNow
+#include <string>
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
 #include "Bubble.h"
@@ -27,9 +30,9 @@ namespace {
     // DLL, not a commit, and the one thing worse than no log is a log nobody can
     // place: three builds have carried the 1.1.5 number now.
 #ifdef MENUSTUDIO_DIAG
-    constexpr auto kVersion = "1.1.6-diag5";
+    constexpr auto kVersion = "1.2.0-diag1";
 #else
-    constexpr auto kVersion = "1.1.6";
+    constexpr auto kVersion = "1.2.0";
 #endif
 
     enum class RuntimeGate {
@@ -91,6 +94,19 @@ namespace {
             return {};
         }
         return std::filesystem::path(self).parent_path();
+    }
+
+    // Local wall-clock time for the first line of the log. The line pattern
+    // carries the time of day only, so without this a log cannot say which
+    // day it is from, and a session that runs past midnight reads as one
+    // day. std::time and localtime_s: nothing here can throw.
+    std::string LocalNow() {
+        const auto now = std::time(nullptr);
+        std::tm    tm{};
+        localtime_s(&tm, &now);
+        char buf[32]{};
+        std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
+        return buf;
     }
 
     void SetupLog() {
@@ -213,8 +229,8 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse) {
             }
         }
     }
-    spdlog::info("MenuStudio {} loading (runtime {}), built {}.", kVersion,
-                 a_skse->RuntimeVersion().string(), built);
+    spdlog::info("MenuStudio {} loading (runtime {}), built {}, session {}.", kVersion,
+                 a_skse->RuntimeVersion().string(), built, LocalNow());
     // Universal DLL: SE 1.5.97 OR any AE from 1.6.317 up.
     //
     // ⚠ THE OLD GATE REFUSED EVERYTHING BETWEEN, AND THAT WAS THE BUG. Users
@@ -265,11 +281,12 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse) {
                      "Expect the pause features to do nothing.");
     }
 
-    SKSE::Init(a_skse);
-    // Four write_call<5> users now: the frame driver, CameraGate, and the two
-    // devirtualized TESCamera::Update sites. 64 held exactly four stubs with
-    // nothing spare, so doubled.
-    SKSE::AllocTrampoline(128);
+    // log = false, because the library would otherwise replace the logger
+    // SetupLog built with its own file name, pattern and level. The trampoline
+    // request is the old AllocTrampoline(128): four write_call<5> users (the
+    // frame driver, CameraGate, and the two devirtualized TESCamera::Update
+    // sites); 64 held exactly four stubs with nothing spare, so doubled.
+    SKSE::Init(a_skse, { .log = false, .trampoline = true, .trampolineSize = 128 });
 
     MTB::ItemPreviewBroker::Install();
     MTB::Bubble::InstallHook();

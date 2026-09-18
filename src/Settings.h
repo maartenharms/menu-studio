@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BackdropPolicy.h"
+#include "RigLampPolicy.h"
 
 #include <span>
 #include <string>
@@ -151,8 +152,18 @@ namespace MTB {
         // reason it is safe outside the void: it adds three lights around the
         // character and touches nothing else. No pause, no culling, no
         // rewriting the room. Nothing to restore but the lights.
+        // The three facts RigLampPolicy decides from. ONE place builds them,
+        // so the rig and the Left Ctrl tap answer from the same terms and
+        // cannot drift, and a lamp would too if one returns.
+        [[nodiscard]] RigLampPolicy::RigFacts RigLampFacts() const {
+            return { .savedOn = studioRig,
+                     .spaceAllows = IsVoidFamily() || rigWithoutSpace || liveStudioActive,
+                     .sessionOff = rigOffThisSession };
+        }
+
+        // Lit IS "the rig applies": the lamp and the lights are one decision.
         [[nodiscard]] bool RigAllowed() const {
-            return studioRig && (IsVoidFamily() || rigWithoutSpace || liveStudioActive);
+            return RigLampPolicy::ChooseLamp(RigLampFacts()).lit;
         }
 
         [[nodiscard]] bool CellLightAllowed() const {
@@ -422,7 +433,10 @@ namespace MTB {
         }
         // Top-right corner. The first default (0.86, 0.18) floated the strip
         // over the character's weapon in the field screenshot; the corner is
-        // clear in every menu this bar appears in.
+        // clear in every menu this bar appears in. Since 2026-09-14 the strip
+        // is a ROW that grows LEFT from this X (ActionBar's BarWindow::Draw),
+        // so the corner tile stays where the column's first tile stood and a
+        // saved position needs no migration.
         float actionBarX = 0.965f;    // INI fActionBarX, 0..1 across the display
         float actionBarY = 0.03f;     // INI fActionBarY, 0..1 down the display
         // Which shape our own chrome draws: 0 auto, 1 carved, 2 plain.
@@ -971,6 +985,17 @@ namespace MTB {
         // Souls-live menu session is being lit. Same pattern as declutterMode's
         // per-menu override: Bubble owns it for the length of a session.
         bool      liveStudioActive = false;
+
+        // RUNTIME ONLY, never read in Load(), never written in Save(), and
+        // that is the design rather than an omission (the user's call,
+        // 2026-09-02). TRUE while Left Ctrl has the studio rig switched off
+        // for THIS game session. The lights come back
+        // at the next game start and bStudioRig above is untouched: a hotkey
+        // that silently rewrote a saved preference would be next month's "my
+        // lights have been off for a week" report. Survives a quickload and
+        // ForceReset on purpose, since neither is a new game start. Nothing
+        // reads it directly; RigLampFacts() carries it into the one table.
+        bool      rigOffThisSession = false;
         float     rigBrightness = 0.2f;    // multiplies each rig light's fade (r59: dimmer default)
 
         // Per-light three-point controls (colors 0-255; intensity multiplies

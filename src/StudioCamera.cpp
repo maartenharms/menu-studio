@@ -682,9 +682,9 @@ namespace MTB::StudioCamera {
                 // (the hand wants a fingertip and settles for a knuckle), so
                 // the first entry whose far end this skeleton actually has
                 // is the one that answers.
-                if (auto* far = a_subject->GetNodeByName(seg.farEnd)) {
+                if (auto* farNode = a_subject->GetNodeByName(seg.farEnd)) {
                     a_outHow = seg.how;
-                    return joint + seg.along * (far->world.translate.z - joint);
+                    return joint + seg.along * (farNode->world.translate.z - joint);
                 }
             }
             return joint;

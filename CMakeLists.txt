@@ -1,12 +1,23 @@
 cmake_minimum_required(VERSION 3.21)
 
 # "Menu Studio" - world stays paused in menus, the player's animation
-# graph + HDT/SMP physics keep ticking. Skyrim SE 1.5.97 only.
+# graph + HDT/SMP physics keep ticking. One CommonLibSSE-NG DLL for SE 1.5.97
+# and AE 1.6.317 and later (AE offsets verified against the 1.6.1170 binary;
+# 1.7.104 in testing, see VersionCheck.cpp).
 # (Internal name renamed from MenuTimeBubble -> MenuStudio; the C++ MTB::
 # namespace is kept.)
-project(MenuStudio VERSION 1.1.6 LANGUAGES CXX)
+project(MenuStudio VERSION 1.2.0 LANGUAGES CXX)
 
-find_package(CommonLibSSE CONFIG REQUIRED)
+# alandtse's CommonLibSSE-NG, branch ng, pinned as a submodule (see
+# .gitmodules). Consumed with add_subdirectory. Its own tests and their
+# Catch2 dependency stay out of this build, and the add_commonlibsse_plugin
+# helper is only pulled in by the library's prebuilt path, so the source
+# build includes it here.
+set(BUILD_TESTS OFF CACHE BOOL "CommonLibSSE-NG tests are not built by this consumer" FORCE)
+add_subdirectory(extern/CommonLibSSE-NG EXCLUDE_FROM_ALL)
+include("${CMAKE_CURRENT_SOURCE_DIR}/extern/CommonLibSSE-NG/cmake/CommonLibSSE.cmake")
+get_directory_property(MS_COMMONLIB_VERSION DIRECTORY extern/CommonLibSSE-NG DEFINITION CommonLibSSE_VERSION)
+message(STATUS "MenuStudio builds on CommonLibSSE-NG ${MS_COMMONLIB_VERSION}")
 find_package(imgui CONFIG REQUIRED)
 find_package(safetyhook CONFIG REQUIRED)
 
@@ -128,7 +139,18 @@ target_include_directories(${PROJECT_NAME} PRIVATE extern)
 # its C-ABI (extern/FUCK_API.h + FUCK.dll's RequestFUCK export); we only need
 # imgui's headers/types for the API surface - FUCK.dll does the rendering.
 target_link_libraries(${PROJECT_NAME} PRIVATE imgui::imgui safetyhook::safetyhook)
-target_compile_definitions(${PROJECT_NAME} PRIVATE IMGUI_DEFINE_MATH_OPERATORS)
+target_compile_definitions(${PROJECT_NAME} PRIVATE IMGUI_DEFINE_MATH_OPERATORS
+    MS_COMMONLIB_VERSION="${MS_COMMONLIB_VERSION}")  # printed by the load-time self-check
+
+# Debug symbols in Release. A crash log names "MenuStudio.dll+offset" and
+# nothing else; without the PDB that offset cannot be turned into a function.
+# /Zi emits the debug info and /DEBUG makes the linker write the PDB; /OPT:REF
+# and /OPT:ICF put back the two optimisations /DEBUG turns off, so the shipped
+# code stays a plain Release build. The PDB stays in build/release next to
+# the DLL the packager copies, is never deployed or packaged, and is archived
+# beside each release zip for offline resolution (Tools/re/pdb_syms.py).
+target_compile_options(${PROJECT_NAME} PRIVATE /Zi)
+target_link_options(${PROJECT_NAME} PRIVATE /DEBUG /OPT:REF /OPT:ICF)
 
 # A build for one reporter, not a build anybody installs on purpose. It forces
 # bVerboseLog and bCameraCloseProbe on in memory whatever the player's INI says
@@ -297,4 +319,9 @@ if(MENUSTUDIO_TESTS)
         tests/camera_debt_policy_test.cpp)
     target_include_directories(camera_debt_policy_test PRIVATE src)
     target_compile_features(camera_debt_policy_test PRIVATE cxx_std_23)
+
+    add_executable(rig_lamp_policy_test
+        tests/rig_lamp_policy_test.cpp)
+    target_include_directories(rig_lamp_policy_test PRIVATE src)
+    target_compile_features(rig_lamp_policy_test PRIVATE cxx_std_23)
 endif()

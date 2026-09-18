@@ -32,9 +32,11 @@ fi
 # for every player who installs it, and the one way that reaches Nexus is a
 # packaging run against a build tree somebody left configured with
 # MENUSTUDIO_DIAG=ON. The DLL is asked directly rather than the cache, because
+# (the pattern is version-free on purpose: it read "1.1.5-diag" until 1.1.7 and
+# would have waved a 1.1.6 or 1.1.7 diag build through)
 # the cache is not what ships. Same rule and same spelling as the missing-shots
 # refusal above: rename the artifact, do not refuse the build.
-if grep -qa "1\.1\.5-diag" "$DLL" 2>/dev/null ||
+if grep -qa -- "-diag" "$DLL" 2>/dev/null ||
    grep -qa "DIAGNOSTIC BUILD" "$DLL" 2>/dev/null; then
     ZIP="${ZIP%.zip}-DIAG-do-not-upload.zip"
     echo "*** the DLL is a DIAGNOSTIC build: naming the archive $(basename "$ZIP")"

@@ -71,7 +71,7 @@ namespace MTB::CameraCloseProbe {
             ViewState v{};
             if (auto* camera = RE::PlayerCamera::GetSingleton()) {
                 if (auto* third = static_cast<RE::ThirdPersonState*>(
-                        camera->cameraStates[RE::CameraState::kThirdPerson].get())) {
+                        camera->GetRuntimeData().cameraStates[RE::CameraState::kThirdPerson].get())) {
                     v.animCam = third->toggleAnimCam;
                     v.freeRotEnabled = third->freeRotationEnabled;
                     v.freeRotX = third->freeRotation.x;
@@ -388,7 +388,7 @@ namespace MTB::CameraCloseProbe {
                 s.tween = ui->IsMenuOpen(RE::TweenMenu::MENU_NAME);
             }
             if (auto* main = RE::Main::GetSingleton()) {
-                s.frozen = main->freezeTime;
+                s.frozen = main->GetRuntimeData().freezeTime;
             }
             return s;
         }
@@ -521,7 +521,7 @@ namespace MTB::CameraCloseProbe {
             // DERIVED FROM return". Field by field against the way in, with
             // the ones that explain the reported symptoms named.
             auto* camera = RE::PlayerCamera::GetSingleton();
-            const float fovNow = camera ? camera->worldFOV : 0.0f;
+            const float fovNow = camera ? camera->GetRuntimeData2().worldFOV : 0.0f;
             if (g_preOpen.valid) {
                 const ViewState now = SampleView();
                 const bool      whole =
@@ -631,7 +631,7 @@ namespace MTB::CameraCloseProbe {
             }
             const auto& l = g_s.ledger;
             auto*       camera = RE::PlayerCamera::GetSingleton();
-            const float fovNow = camera ? camera->worldFOV : 0.0f;
+            const float fovNow = camera ? camera->GetRuntimeData2().worldFOV : 0.0f;
             if (!g_preOpen.valid) {
                 spdlog::info("menu camera watch: window closed at +{:.2f}s after '{}': "
                              "{} frames observed ({} skipped), node moved on {}, "
@@ -743,7 +743,7 @@ namespace MTB::CameraCloseProbe {
             auto* camera = RE::PlayerCamera::GetSingleton();
             g_preOpen.valid = true;
             g_preOpen.translate = root->local.translate;
-            g_preOpen.worldFOV = camera ? camera->worldFOV : 0.0f;
+            g_preOpen.worldFOV = camera ? camera->GetRuntimeData2().worldFOV : 0.0f;
             g_preOpen.view = SampleView();
             g_preOpen.menuName = a_menuName;
             g_preOpen.stampedAt = Clock::now();
@@ -901,7 +901,7 @@ namespace MTB::CameraCloseProbe {
         // to wake a sample on its own. Never fed to the door ledger: that
         // ledger attributes writes to the camera ROOT, and no door here claims
         // the FOV.
-        const float fovNow = camera->worldFOV;
+        const float fovNow = camera->GetRuntimeData2().worldFOV;
         const bool  fovMoved =
             g_s.haveFov && P::FovChanged(fovNow, g_s.observedFov);
         g_s.observedFov = fovNow;

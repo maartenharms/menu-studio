@@ -70,7 +70,7 @@ namespace {
                     spdlog::warn(
                         "camera gate: smoother EXECUTED with a bubble menu open "
                         "(hit {}; freezeTime={} uiPaused={} numPauses={}), B-4 evidence.",
-                        hits, main && main->freezeTime, ui && ui->GameIsPaused(),
+                        hits, main && main->GetRuntimeData().freezeTime, ui && ui->GameIsPaused(),
                         ui ? ui->numPausesGame : 0xFFFF);
                 }
             }

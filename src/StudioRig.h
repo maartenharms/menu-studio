@@ -21,6 +21,14 @@ namespace MTB::StudioRig {
     void Tick();      // per armed frame: re-assert transforms + bounds
     void PushFade();
 
+    // Left Ctrl: flip the rig for THIS game session
+    // (Settings::rigOffThisSession, never saved). One writer whatever calls
+    // it (the action bar's lamp did, for one field look on 2026-09-02) and
+    // one info line per toggle, so a field log can show it. Nothing here
+    // touches a light: the next armed tick applies the answer through
+    // RigAllowed(), the same path the Lighting tab's own checkbox takes.
+    void ToggleThisSession(const char* a_source);
+
     // r28d DIAGNOSTIC. Logs what each rig light looks like AT THE TOP of our
     // tick - i.e. what SURVIVED the engine's previous frame: bound radius,
     // culled flag, fade, parent, world position, and Transition::Value().

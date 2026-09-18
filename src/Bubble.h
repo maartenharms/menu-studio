@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RigLampPolicy.h"  // the Left Ctrl tap's state, carried between events
 #include "StudioSessionPolicy.h"
 
 #include <string>
@@ -16,7 +17,7 @@ namespace MTB {
     public:
         static Bubble& GetSingleton();
 
-        static void InstallHook();  // SKSEPlugin_Load (after AllocTrampoline)
+        static void InstallHook();  // SKSEPlugin_Load (after SKSE::Init)
         static void Register();     // kDataLoaded: menu event sink
         void        ForceReset();   // kPreLoadGame / kNewGame backstop
 
@@ -78,6 +79,19 @@ namespace MTB {
             auto& self = GetSingleton();
             return self.menusOpen_.load() > 0 && !self.studioEntered_.load() &&
                    self.studioGateHeld_.load();
+        }
+
+        // Did this menu's studio session decide to sit the menu out because the
+        // world stayed live under it: Skyrim Souls keeping the menu unpaused,
+        // or a menu the player listed as live-only? The action bar's third
+        // draw state. The strip and its gear stay on such a menu, because the
+        // checkbox that hands the menus to Souls lives behind that gear, and
+        // a strip that went down with the studio took the only road back to
+        // it (field, 1.1.7: the buttons vanished until a reinstall dropped the
+        // INI key). Latched for the session, like the decision it reports; a
+        // plain read, like the Settings the strip already consults per frame.
+        [[nodiscard]] static bool SessionDormant() {
+            return GetSingleton().sessionDormant_;
         }
 
         // An owning mod says its own window is open over the menu, or is not.
@@ -202,6 +216,13 @@ namespace MTB {
         // frames after a menu opens and a drag started in that window used to
         // be dropped entirely.
         void HandleCameraInput(RE::InputEvent* a_event);
+
+        // Left Ctrl as a TAP: the studio rig's session switch. Runs from the
+        // same input tap as the camera, upstream of FLICK, because inside
+        // Fitting Room's editor the pointer sits over a FLICK window and the
+        // sink sees nothing. Gated on the SESSION, not the pause: that editor
+        // keeps the world running. Never swallows the event.
+        void HandleRigKeyInput(RE::InputEvent* a_event);
 
         // SPIM changes heading/camera and then calls Update3DPosition for each
         // drag event. Neutralize those fields before the original vfunc can
@@ -515,6 +536,9 @@ namespace MTB {
         // moment the cursor crossed out of the zone, which is exactly what a
         // player does when they orbit hard in one direction.
         std::atomic<bool> camOrbitDragging_{ false };  // left mouse, inside the zone
+        // The Left Ctrl tap between its down and its up. Main thread only:
+        // both the input tap and the sink fallback run inside the pump.
+        RigLampPolicy::TapState rigTap_{};
         // Middle mouse held from inside the zone: a drag pans, a motionless
         // press-release keeps the recentre click. camPanTravel_ accumulates
         // the hand's motion to tell the two apart; input thread only.

@@ -8,8 +8,11 @@
 #include "FramePolicy.h"   // carved or plain, and who decides
 #include "MeterPolicy.h"   // where the charge fill sits inside the tile's shape
 #include "Offsets.h"
+#include "RigLampPolicy.h"  // the lightbulb and the lights, one decision
 #include "Settings.h"
 #include "SettingsUI.h"
+#include "StudioRig.h"  // the one writer of the session switch
+#include "StudioSessionPolicy.h"  // StripShows: which of three states draws the window
 #include "VersionCheck.h"
 
 #include <SimpleIni.h>  // CSimpleIniA, referenced by FUCK_API.h's INI callbacks
@@ -347,12 +350,25 @@ namespace MTB::ActionBar {
             return text;
         }
 
+        // The lightbulb's own state, drawn as its glyph's colour. kNone for
+        // every other tile, and for the lightbulb while it refuses.
+        enum class Lamp { kNone, kOff, kLit };
+
         struct Entry {
             std::string id;
             std::string label;
             std::string iconPath;
             std::string glyph;      // lettered fallback, computed once at register
             Callback    onClick = nullptr;
+            // The right mouse button's job, when the tile has one. Menu
+            // Studio's own tiles only: the C ABI registers a click and nothing
+            // else, and a second callback across it would have to be
+            // ABI-stable forever.
+            // ⚠ FIRES ON A REFUSING TILE TOO, on purpose. For the one tile
+            // that has it the right click is the WAY OUT of the refusal: the
+            // lightbulb refuses while the rig is switched off in the Lighting
+            // tab, and its right click opens that tab.
+            Callback    onRightClick = nullptr;
             FUCK::Image icon;       // loaded lazily, see EnsureIcon
             bool        iconTried = false;
             // Which bubbled menus this button belongs in. EMPTY MEANS EVERY
@@ -379,6 +395,15 @@ namespace MTB::ActionBar {
             // player's own panel switch is still separate and still wins.
             bool        disabled = false;
             std::string disabledReason;
+            // Hover text that outranks the label while the tile is enabled.
+            // The label is what the settings panel lists the button under and
+            // has to stay put; the lightbulb's hover text says which way the
+            // lights stand, which changes on every click. Empty for every
+            // other tile, and a disabled reason still wins over it.
+            std::string hint;
+            // Gold while the rig lights the character, faded while the
+            // session switch has it off. See Lamp above.
+            Lamp        lamp = Lamp::kNone;
             // How full the owner says this button's resource is, 0 to 1, or
             // NEGATIVE for "I have no meter", which is every button that has
             // never called SetMeter.
@@ -485,6 +510,34 @@ namespace MTB::ActionBar {
             return false;
         }
 
+        // How many tiles DrawBar will put on the row this frame, by its own
+        // predicate (the character editor draws none). The window's placement
+        // needs the row's length BEFORE the first item goes down, and an
+        // auto-resized window only knows last frame's width, so it is counted
+        // rather than read.
+        [[nodiscard]] int CountTiles(bool a_studioDown) {
+            if (Bubble::IsRaceMenuOpen()) {
+                return 0;
+            }
+            const std::string& menuNow = Bubble::GetSingleton().CurrentMenuName();
+            int n = 0;
+            for (const auto& e : g_entries) {
+                if (WouldDraw(e, menuNow, a_studioDown)) {
+                    ++n;
+                }
+            }
+            return n;
+        }
+
+        // One tile's hit area (the tile plus its margin, DrawTile's `size`)
+        // and the gap after it: the distance from one tile's origin to the
+        // next along the row.
+        [[nodiscard]] float TileStride() {
+            const float tile = FUCK::Scale(kTileSize);
+            const float inset = (std::max)(2.0f, std::floor(FUCK::Scale(kTileInset)));
+            return tile + inset * 2.0f + FUCK::Scale(kTileGap);
+        }
+
         struct WindowState {
             ImVec2 lastPos{};
             ImVec2 lastSize{};
@@ -546,6 +599,25 @@ namespace MTB::ActionBar {
         // not picked off a cheatsheet.
         constexpr std::uint16_t kGlyphGear = 0xf013;  // cog - settings
         constexpr std::uint16_t kGlyphFace = 0xf007;  // user - the character editor
+        // Font Awesome 6 Free Solid's lightbulb. FLICK's DLL names the face it
+        // bakes (fa-solid-900.ttf, IconsFontAwesome6) and that face carries
+        // U+F0EB, but the gear and the face above are the only two codepoints
+        // FIELD-PROVEN under it, so this one is measured before it is drawn:
+        // see AuditLampGlyph.
+        constexpr std::uint16_t kGlyphLamp = 0xf0eb;
+        // ⚠ A CODEPOINT THAT CANNOT BE IN THE ATLAS: Font Awesome's Pro-only
+        // "vest" of FA5, absent from FA5 Free Solid and from FA6 Free. A
+        // missing glyph is not merely similar to the fallback character, it IS
+        // the fallback character, so it has that glyph's exact advance.
+        // Measuring one that is certainly missing gives the tofu width on this
+        // rig without knowing which font, which version, or which fallback
+        // char the host baked. Same control Fitting Room's icon audit uses.
+        constexpr std::uint16_t kGlyphAbsentControl = 0xf8dd;
+        // The panel's own gold, SettingsUI's kGold, so a lit lightbulb is a
+        // colour the player has already seen mean "on" in this mod.
+        constexpr ImVec4 kLampLit{ 0.87f, 0.72f, 0.35f, 1.0f };
+
+        constexpr const char* kLightsId = "MenuStudio.StudioLights";
 
         // The codepoint as UTF-8, same three-liner Fitting Room's Icons::Utf8
         // uses. Every FA glyph in play is three bytes.
@@ -597,6 +669,99 @@ namespace MTB::ActionBar {
             }
         }
 
+        // ── The lightbulb: Menu Studio's fourth tile (2026-09-14) ──────────
+        // Click switches the studio rig off and on for the session, through
+        // the same writer Left Ctrl uses; right click opens the Lighting tab
+        // at the rig. Settled with Fuzzles in the 09-14 thread once his widget
+        // covered the strip, and it closes the user's own gap: Left Ctrl
+        // toggled the rig with nothing on screen saying which way it stood.
+        // The 09-02 lamp (a third of a tile, hidden the same day as clutter)
+        // is not this: a registered tile draws, hides, scopes and lists like
+        // every other, and refuses with a reason where the lamp vanished.
+        //
+        // The lightbulb and the lights are ONE decision. RigLampPolicy is fed
+        // Settings::RigLampFacts(), the same three facts RigAllowed() answers
+        // from, so a tile that reads lit while the rig is off cannot be drawn.
+        void ToggleLights() { StudioRig::ToggleThisSession("the strip's lightbulb"); }
+
+        // The gear's OpenSettings with the tab request in front of it. Same
+        // rule as the gear: this OpenPopup and the bar's BeginPopup meet in
+        // one ImGui context because both run from DrawBar.
+        void OpenLightSettings() {
+            SettingsUI::RequestLightingTab();
+            FUCK::OpenPopup(SettingsUI::kPopupId);
+        }
+
+        // Once per drawn frame, before the tiles. Cheap, and change-logged:
+        // SetEnabled writes a line only when the verdict moves.
+        void RefreshLightsTile() {
+            for (auto& e : g_entries) {
+                if (e.id != kLightsId) {
+                    continue;
+                }
+                const auto  facts = Settings::GetSingleton().RigLampFacts();
+                const auto  lamp = RigLampPolicy::ChooseLamp(facts);
+                const char* reason = "";
+                switch (RigLampPolicy::WhyNoLamp(facts)) {
+                case RigLampPolicy::Refusal::kSwitchedOff:
+                    reason = "Studio lights are switched off in the Lighting tab. "
+                             "Right click opens it";
+                    break;
+                case RigLampPolicy::Refusal::kNoSpace:
+                    reason = "Studio lights only shine in a studio space. The Lighting "
+                             "tab can light Off and Scene view too, right click opens it";
+                    break;
+                case RigLampPolicy::Refusal::kNone:
+                    break;
+                }
+                SetEnabled(kLightsId, lamp.visible, reason);
+                e.lamp = !lamp.visible ? Lamp::kNone : lamp.lit ? Lamp::kLit : Lamp::kOff;
+                e.hint = lamp.lit
+                             ? "Studio lights are on. Click to switch them off for this "
+                               "game session, right click for their settings"
+                             : "Studio lights are off for this game session. Click to "
+                               "bring them back, right click for their settings";
+                return;
+            }
+        }
+
+        enum class LampGlyph { kUnknown, kPresent, kAbsent };
+        LampGlyph g_lampGlyph = LampGlyph::kUnknown;
+
+        // Once per process, inside the pushed tile font so both widths are
+        // taken at the same size. The atlas is baked at startup and nothing
+        // can add a codepoint later, so the first honest answer is the answer.
+        // Refused (left unknown, the glyph drawn) while the control measures
+        // zero: no frame or no font would otherwise match EVERY codepoint. An
+        // absent lightbulb falls back to the lettered tile every icon-less
+        // button gets, so the worst case is a plain tile, never a missing one.
+        void AuditLampGlyph(Entry& a_e) {
+            const std::string bulb = Utf8(kGlyphLamp);
+            if (g_lampGlyph == LampGlyph::kUnknown) {
+                const ImVec2 control = FUCK::CalcTextSize(Utf8(kGlyphAbsentControl).c_str());
+                if (control.x <= 0.0f) {
+                    return;
+                }
+                const ImVec2 lamp = FUCK::CalcTextSize(bulb.c_str());
+                const bool absent = std::fabs(lamp.x - control.x) < 0.5f;
+                g_lampGlyph = absent ? LampGlyph::kAbsent : LampGlyph::kPresent;
+                spdlog::info("action bar: lightbulb glyph U+F0EB is {} in the host's "
+                             "atlas (width {:.1f}, tofu width {:.1f}); {}.",
+                             absent ? "ABSENT" : "present", lamp.x, control.x,
+                             absent ? "drawing the lettered tile in its place"
+                                    : "drawing the lightbulb");
+            }
+            if (g_lampGlyph == LampGlyph::kAbsent && a_e.glyph == bulb) {
+                a_e.glyph = GlyphFor(a_e.label);
+            }
+        }
+
+        // What a tile's draw decided, for the loop that runs it afterwards.
+        struct Hit {
+            Callback    fire = nullptr;
+            const char* how = "clicked";  // the log line's verb, written before the call
+        };
+
         // Returns the callback to run, rather than running it. A button whose
         // handler unregisters itself would otherwise mutate g_entries while the
         // draw loop is walking it, and the caller cannot be stopped from writing
@@ -608,7 +773,7 @@ namespace MTB::ActionBar {
         // FLICK's theme - see the palette block above, which reverses an
         // earlier decision to use SkyUI literals. kNoNav like Fitting Room's:
         // the strip is mouse-only.
-        [[nodiscard]] Callback DrawTile(Entry& a_e) {
+        [[nodiscard]] Hit DrawTile(Entry& a_e) {
             EnsureIcon(a_e);
             const float tile = FUCK::Scale(kTileSize);
             const float inset = (std::max)(2.0f, std::floor(FUCK::Scale(kTileInset)));
@@ -637,6 +802,10 @@ namespace MTB::ActionBar {
             const bool   pointerOver = FUCK::IsItemHovered();
             const bool   hovered = pointerOver && !a_e.disabled;
             const bool   held = FUCK::IsItemActive() && !a_e.disabled;
+            // Read here, while the invisible button is still the last item:
+            // the glyph further down is an item of its own and would answer
+            // instead. Not swallowed by `disabled`, see Entry::onRightClick.
+            const bool   rightClicked = a_e.onRightClick && FUCK::IsItemClicked(1);
 
             if (clicked) {
                 // The VISIBLE tile, not the padded item: this is what the
@@ -1004,6 +1173,9 @@ namespace MTB::ActionBar {
                 const float glyphScale =
                     denom > 0.0f ? (size * kGlyphFraction) / denom : 1.0f;
                 FUCK::PushFontScaled(font, glyphScale);
+                if (a_e.id == kLightsId) {
+                    AuditLampGlyph(a_e);  // may swap the glyph, so before the measure
+                }
                 const ImVec2 text = FUCK::CalcTextSize(a_e.glyph.c_str());
                 // Whole pixels, so the symbol's own stems land on the grid
                 // rather than straddling it. x0/y0 are already integers, so
@@ -1011,13 +1183,20 @@ namespace MTB::ActionBar {
                 FUCK::SetCursorScreenPos(
                     ImVec2{ std::floor(x0 + ((x1 - x0) - text.x) * 0.5f + 0.5f),
                             std::floor(y0 + ((y1 - y0) - text.y) * 0.5f + 0.5f) });
-                ImVec4 glyph = GlyphColour(hovered || held, tileLum);
-                if (a_e.disabled) {
+                // A lit lightbulb is the panel's gold, pushed for contrast the
+                // way every glyph is; it stays gold under the cursor, since
+                // the tile's own fill already answers the hover.
+                ImVec4 glyph = a_e.lamp == Lamp::kLit
+                                   ? EnsureContrast(kLampLit, tileLum, 0.55f)
+                                   : GlyphColour(hovered || held, tileLum);
+                if (a_e.disabled || a_e.lamp == Lamp::kOff) {
                     // ⚠ ALPHA, NOT A FIXED GREY. GlyphColour has already fought
                     // for contrast against whatever this theme painted the tile,
                     // and replacing its answer with a constant would undo that
                     // on exactly the themes that needed it. Fading what it chose
-                    // keeps the relationship and only softens it.
+                    // keeps the relationship and only softens it. The lightbulb
+                    // off for the session gets the same fade and STAYS live: it
+                    // is the way the lights come back.
                     glyph.w *= kDisabledAlpha;
                 }
                 FUCK::TextColored(glyph, "%s", a_e.glyph.c_str());
@@ -1031,16 +1210,24 @@ namespace MTB::ActionBar {
             // owner gave one: "Change your appearance" is not the answer to why
             // nothing happened when it was clicked.
             if (pointerOver) {
-                FUCK::SetTooltip(a_e.disabled && !a_e.disabledReason.empty()
-                                     ? a_e.disabledReason.c_str()
-                                     : a_e.label.c_str());
+                const char* tip = a_e.label.c_str();
+                if (a_e.disabled && !a_e.disabledReason.empty()) {
+                    tip = a_e.disabledReason.c_str();
+                } else if (!a_e.hint.empty()) {
+                    tip = a_e.hint.c_str();
+                }
+                FUCK::SetTooltip(tip);
             }
-            return clicked ? a_e.onClick : nullptr;
+            if (rightClicked) {
+                return { a_e.onRightClick, "right-clicked" };
+            }
+            return { clicked ? a_e.onClick : nullptr, "clicked" };
         }
 
         void DrawBar() {
             Callback fire = nullptr;
             const char* firedId = nullptr;
+            const char* firedHow = "clicked";
             // ⚠ NO TILES IN THE CHARACTER EDITOR, BUT THE WINDOW STILL DRAWS.
             // Every button here either opens something over the editor or is
             // the editor, so the strip has nothing to offer in there and the
@@ -1076,6 +1263,49 @@ namespace MTB::ActionBar {
                                  menuNow);
                 }
             }
+            // The third draw state: the session declined this menu because the
+            // world stayed live under it. Every tile on its usual rule, and the
+            // gear says why while it lasts. Logged once per process, like the
+            // line above, so a field log can say the strip was there.
+            const bool dormant = Bubble::SessionDormant();
+            if (dormant) {
+                static bool s_loggedDormant = false;
+                if (!s_loggedDormant) {
+                    s_loggedDormant = true;
+                    spdlog::info("action bar: drawing over {} with the studio dormant (the "
+                                 "world stayed live under this menu), every tile on its "
+                                 "usual rule; the gear is the road back to the Skyrim "
+                                 "Souls tab.",
+                                 menuNow);
+                }
+            }
+            // The gear's hover text, the way the lightbulb sets its own: the
+            // label stays what the panel lists the button under, and the hint
+            // outranks it only while there is something to say.
+            for (auto& e : g_entries) {
+                if (e.id != "MenuStudio.Settings") {
+                    continue;
+                }
+                e.hint = dormant
+                             ? "Menu Studio settings. The studio is off in this menu "
+                               "because Skyrim Souls keeps it live; the Skyrim Souls "
+                               "tab in here turns it back on"
+                             : "";
+                break;
+            }
+            RefreshLightsTile();
+            // ⚠ A ROW, NOT A COLUMN, since 2026-09-14: the user's call after
+            // Fuzzles' widget covered three tiles of the column, horizontal
+            // always and not gated on his window. Each tile is placed by
+            // hand along one line rather than with SameLine, because
+            // DrawTile's last item is the glyph text in the middle of the
+            // tile and SameLine would continue from THAT, not from the tile.
+            // The row runs rightward from the window's origin; BarWindow::Draw
+            // has already moved the origin left by the row's length, so on
+            // screen it grows away from the corner.
+            const ImVec2 rowOrigin = FUCK::GetCursorScreenPos();
+            const float  stride = TileStride();
+            float        x = rowOrigin.x;
             for (auto& e : g_entries) {
                 // Switched off in the panel. Skipped at DRAW time rather than
                 // dropped at registration, so ticking one back on brings it
@@ -1096,17 +1326,28 @@ namespace MTB::ActionBar {
                 if (inEditor || !WouldDraw(e, menuNow, studioDown)) {
                     continue;
                 }
-                if (const Callback hit = DrawTile(e); hit && !fire) {
-                    fire = hit;
+                FUCK::SetCursorScreenPos(ImVec2{ x, rowOrigin.y });
+                if (const Hit hit = DrawTile(e); hit.fire && !fire) {
+                    fire = hit.fire;
                     firedId = e.id.c_str();
+                    firedHow = hit.how;
                 }
-                FUCK::Dummy(ImVec2{ 0.0f, FUCK::Scale(kTileGap) });
+                x += stride;
             }
+            // ⚠ AN ITEM AFTER THE LAST CURSOR RESTORE, OR IMGUI PAINTS ITS RED
+            // BOX. DrawTile ends by putting the cursor back below its tile,
+            // and ImGui 1.92's error recovery reports a window that ends on a
+            // moved cursor with nothing submitted after it (the 09-02 lamp
+            // tripped exactly this). The column used to get one gap-sized
+            // Dummy per tile; the row needs just this one, and it costs a
+            // line of spacing under the tiles, which is inside the margin the
+            // column already carried.
+            FUCK::Dummy(ImVec2{ 0.0f, 0.0f });
             if (fire) {
                 // Logged before the call, not after. If a caller's handler
                 // throws or hangs, the line that says which button did it has
                 // to already be on disk.
-                spdlog::info("action bar: '{}' clicked.", firedId);
+                spdlog::info("action bar: '{}' {}.", firedId, firedHow);
                 fire();
             }
 
@@ -1164,12 +1405,21 @@ namespace MTB::ActionBar {
                 if (Bubble::IsBubbleVisible()) {
                     return true;
                 }
-                // The gate is holding the studio down over a menu that IS open.
-                // Draw on the menu alone - but only if there is actually
-                // something another mod put here to offer. If nothing external
-                // is visible in this menu, draw nothing: a bare frame over a
-                // vanilla inventory is worse than no frame at all.
-                return StudioIsDown() && AnythingToDraw(true);
+                // Two more states draw the window, and StudioSessionPolicy::
+                // StripShows says which. The gate holding the studio down over
+                // a menu that IS open draws on the menu alone, and only if
+                // another mod put something here: a bare frame over a vanilla
+                // inventory is worse than no frame at all. A session that sat
+                // the menu out because the world stayed live under it (Skyrim
+                // Souls) draws with every tile the usual rules allow, the gear
+                // above all: the checkbox that made that decision lives behind
+                // it, and a strip that went down with the studio took the only
+                // road back (field, 1.1.7: "the buttons vanished", cured by a
+                // reinstall dropping the INI key and by nothing else). The
+                // visible case returned above, so it is passed as false here.
+                return StudioSessionPolicy::StripShows(
+                    false, StudioIsDown(), Bubble::SessionDormant(),
+                    AnythingToDraw(true), AnythingToDraw(false));
             }
             void SetOpen(bool) override {}
 
@@ -1179,7 +1429,20 @@ namespace MTB::ActionBar {
                 // consulted only when the window first shows itself and the
                 // panel sliders would otherwise do nothing until a restart.
                 // See [[fuck-window-geometry-persistence]].
-                FUCK::SetWindowPos(GetDefaultPos(), ImGuiCond_Always);
+                // ⚠ ANCHORED BY ITS RIGHT END. The saved X is still where the
+                // column's first tile stood (fActionBarX, 0.965 by default:
+                // one tile's room from the right edge), and the row grows LEFT
+                // from it, so the tile a player had in the corner stays in the
+                // corner and the others run away from the screen edge instead
+                // of off it. A row growing rightward from 0.965 would clip
+                // its second tile at 1920 wide. Clamped at zero, so a strip
+                // someone parked at the left edge grows rightward there.
+                ImVec2 pos = GetDefaultPos();
+                if (const int tiles = CountTiles(StudioIsDown()); tiles > 1) {
+                    pos.x = (std::max)(0.0f, pos.x - static_cast<float>(tiles - 1) *
+                                                          TileStride());
+                }
+                FUCK::SetWindowPos(pos, ImGuiCond_Always);
                 DrawBar();
                 g_win.lastPos = FUCK::GetWindowPos();
                 g_win.lastSize = FUCK::GetWindowSize();
@@ -1685,10 +1948,12 @@ namespace MTB::ActionBar {
         // published rectangle would otherwise keep refusing drags in a region
         // with nothing in it. StudioIsDown() joins the test because the strip
         // does draw there now, and a drag beginning on one of its buttons still
-        // belongs to the button.
+        // belongs to the button; the dormant session joins it for the same
+        // reason.
         if (!g_win.onScreen || !Settings::GetSingleton().actionBar ||
             g_entries.empty() ||
-            (!Bubble::IsBubbleActive() && !StudioIsDown())) {
+            (!Bubble::IsBubbleActive() && !StudioIsDown() &&
+             !Bubble::SessionDormant())) {
             return false;
         }
         // Any FLICK window counts, not only the strip. Fitting Room's editor
@@ -1714,7 +1979,8 @@ namespace MTB::ActionBar {
 
     bool PublishedCursor(float& a_outU, float& a_outV) {
         if (!g_win.haveCursor ||
-            (!Bubble::IsBubbleActive() && !StudioIsDown())) {
+            (!Bubble::IsBubbleActive() && !StudioIsDown() &&
+             !Bubble::SessionDormant())) {
             return false;
         }
         a_outU = g_win.cursorU;
@@ -1740,6 +2006,14 @@ namespace MTB::ActionBar {
         SetVisible("MenuStudio.RaceMenu", false);
         Register("MenuStudio.Settings", "Menu Studio settings",
                  Utf8(kGlyphGear).c_str(), &OpenSettings);
+        // The lightbulb, after the gear so Menu Studio's own tiles sit
+        // together ahead of whatever other mods add. Its right click is wired
+        // here rather than through the C ABI, which registers a click and
+        // nothing else; its state is refreshed by DrawBar every frame.
+        Register(kLightsId, "Studio lights", Utf8(kGlyphLamp).c_str(), &ToggleLights);
+        if (const auto it = Find(kLightsId); it != g_entries.end()) {
+            it->onRightClick = &OpenLightSettings;
+        }
         spdlog::info("action bar: window registered. Other plugins add buttons "
                      "through MenuStudio_RegisterAction.");
     }

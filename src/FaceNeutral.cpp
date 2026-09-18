@@ -102,7 +102,7 @@ namespace MTB::FaceNeutral {
         // kept cycling right at open, re-closing the snapped eyelids). A
         // fresh delay means the menu opens on calm, open eyes; natural
         // blinking resumes after.
-        face->blinkDelay = 3.0f;
+        face->eyesBlinkingTimer = 3.0f;
         spdlog::debug("face neutral: expression saved ({} expr / {} mod / {} phon), "
                       "ramping to neutral.",
                       g_expression.size(), g_modifier.size(), g_phoneme.size());

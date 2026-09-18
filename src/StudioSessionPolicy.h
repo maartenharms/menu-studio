@@ -207,4 +207,31 @@ namespace MTB::StudioSessionPolicy {
                a_menuName == "RaceSex Menu";
     }
 
+    // Does the action bar's window show? Three states draw the strip, and
+    // they are exclusive by construction: a visible bubble (the ordinary
+    // case, every tile on its usual rule); a studio held down by the
+    // owner-context gate over an open menu (only the tiles other mods
+    // registered, since Menu Studio's own control something that is not
+    // running); and a studio session that sat the menu out because the
+    // world stayed live under it (every tile on its usual rule, because the
+    // gear is the only road to the checkbox that made that decision).
+    //
+    // ⚠ THE DORMANT CASE IS NOT THE GATED CASE. Under the gate the studio
+    // has not been entered and another mod decides when it is; dormant means
+    // it WAS entered, found the world running, and declined for the session.
+    // The gate's externals-only rule would hide the gear here, which is the
+    // 1.1.7 report: tick "Keep ALL these menus unpaused", lose the strip,
+    // and with it the only way to untick.
+    [[nodiscard]] constexpr bool StripShows(bool a_bubbleVisible, bool a_studioHeldDown,
+                                            bool a_sessionDormant, bool a_anyExternalTile,
+                                            bool a_anyTile) {
+        if (a_bubbleVisible) {
+            return true;
+        }
+        if (a_sessionDormant) {
+            return a_anyTile;
+        }
+        return a_studioHeldDown && a_anyExternalTile;
+    }
+
 }  // namespace MTB::StudioSessionPolicy

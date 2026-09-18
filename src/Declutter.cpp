@@ -73,7 +73,7 @@ namespace {
     // node alive while parked; the graph pointer itself is IDENTITY ONLY and
     // never dereferenced at restore unless it is still the live graph.
     RE::BSPortalGraph*        g_parkedPortalGraph = nullptr;
-    RE::NiPointer<RE::NiNode> g_parkedPortalNode;
+    RE::NiPointer<RE::BSPortalSharedNode> g_parkedPortalNode;
     bool                      g_portalParkLogged  = false;
     std::size_t               g_portalReParks     = 0;
 
@@ -508,8 +508,10 @@ namespace {
             return;
         }
         const auto originPos = a_origin->GetPosition();
-        auto visit = [&](RE::TESObjectREFR& a_ref) -> RE::BSContainer::ForEachResult {
-            return a_fn(a_ref);
+        // The library hands the callback a pointer since 7.x; a_fn keeps its
+        // reference signature, so a null entry is skipped here.
+        auto visit = [&](RE::TESObjectREFR* a_ref) -> RE::BSContainer::ForEachResult {
+            return a_ref ? a_fn(*a_ref) : RE::BSContainer::ForEachResult::kContinue;
         };
         if (a_tes->interiorCell) {
             a_tes->interiorCell->ForEachReferenceInRange(originPos, a_radius, visit);
@@ -836,11 +838,11 @@ namespace {
                             spdlog::info(
                                 "declutter portal park: graph {} (cell {:08X}) "
                                 "sharedNode '{}' ({} kids) -> parked | arrays "
-                                "u40={} u58={} u78={} u90={}",
+                                "rooms={} alwaysRender={} u78={} u90={}",
                                 static_cast<const void*>(graph), graph->cellID,
                                 shared->name.c_str() ? shared->name.c_str() : "<unnamed>",
                                 shared->GetChildren().size(),
-                                graph->unk40.size(), graph->unk58.size(),
+                                graph->rooms.size(), graph->alwaysRenderChildren.size(),
                                 graph->unk78.size(), graph->unk90.size());
                         }
                     } else {
