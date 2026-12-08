@@ -2,802 +2,354 @@
 
 #include "SettingsUI.h"
 
-#include "Settings.h"
-
 #include "ActionBar.h"
-#include "Bubble.h"
+#include "BackdropImagePolicy.h"
 #include "BackdropPacks.h"
-#include "OwnView.h"
-#include "StudioCamera.h"
+#include "Settings.h"
+#include "Studio.h"
 
-#include <SimpleIni.h>  // CSimpleIniA, referenced by FUCK_API.h's INI callback typedefs
-
-#include "FUCK_API.h"
-
-#include <algorithm>
-#include <array>
-#include <string>
-#include <unordered_map>
-#include <vector>
-
-#include "BackdropImagePolicy.h"  // Rooted, the one image-path spelling
+#include "FUCK/FUCK_Camera.h"
+#include "FUCK/FUCK_ColorPalette.h"
 
 namespace {
-    // iDeclutterMode order: combo index == INI value (pre-r17 mode 2 with the
-    // stage on migrates to 3 at load). Short labels; the explanation is a
-    // hover tooltip (FLICK style, like Feet of Skyrim).
-    constexpr std::array<const char*, 4> kViewModes{
-        "Off", "Scene view", "Void", "Dressing room",
-    };
-    // ⚠ NO TRAILING FULL STOP ON ANY OF THESE. They are tooltips, and the house
-    // rule is absolute: a multi-sentence tooltip keeps the stops between its
-    // sentences and loses only the last one.
-    //
-    // ⚠ AND THE DOME IS NOT DRESSING-ROOM ONLY. The old dressing-room line
-    // ("a stage builds itself around you, floor and dome and set pieces
-    // included") sold the dome as this mode's own; Backdrop's IsVoidFamily
-    // covers modes 2 and 3 alike, so what mode 3 actually adds is the floor
-    // and whatever set pieces the chosen stage carries.
-    constexpr std::array<const char*, 4> kViewModeTips{
-        "Menus open over the world exactly as you left it",
-        "The room stays as it is and only the NPCs and the furniture clear out",
-        "Everything around you is hidden, leaving a lit void with no stage",
-        "The void, plus a floor and any set pieces from the chosen stage",
-    };
+    using MTB::Settings;
 
-    // Capitalize the first letter for DISPLAY only. Preset .name fields double
-    // as the INI key (ApplyXPreset / the saved-value comparisons use them), so
-    // the key stays lowercase; only what the combo shows is title-cased.
+
     std::string TitleFirst(const char* a_name) {
         std::string s = a_name ? a_name : "";
-        if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') {
-            s[0] = static_cast<char>(s[0] - 'a' + 'A');
+        if (!s.empty()) {
+            s[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(s[0])));
         }
         return s;
     }
 
-    // Tooltip for the item just drawn (shown only on hover).
-    void Tip(const char* a_desc) {
-        if (FUCK::IsItemHovered()) {
-            FUCK::SetTooltip(a_desc);
-        }
+    // One per tab, each with its own ID, so they open and close apart
+    bool Advanced(const char* a_id) {
+        return FUCK::CollapsingHeader((std::string{ "$MMS_Advanced"_T } + "###" + a_id).c_str());
     }
 
-    void ColorRow(const char* a_label, RE::Color& a_color, bool& a_dirty) {
+    // Colours picked lately, shared by every colour row and kept in the INI
+    constexpr const char* kRecentKey = "sRecentColours";
+
+    FUCK::ColorPalette& Recents() {
+        static FUCK::ColorPalette recents = [] {
+            FUCK::ColorPalette palette{ 8 };
+            FUCK::PluginSettings{}.Load([&](CSimpleIniA& a_ini) { palette.Load(a_ini, "Lighting", kRecentKey); });
+            return palette;
+        }();
+        return recents;
+    }
+
+    void SaveRecents() {
+        FUCK::PluginSettings{}.Save([](CSimpleIniA& a_ini) { Recents().Save(a_ini, "Lighting", kRecentKey); });
+    }
+
+    // A colour, with the recent ones under it to pick from
+    bool ColorRow(const char* a_label, RE::Color& a_color) {
         float rgb[3]{ a_color.red / 255.0f, a_color.green / 255.0f, a_color.blue / 255.0f };
-        if (FUCK::ColorEdit3(a_label, rgb)) {
-            a_color.red   = static_cast<std::uint8_t>(rgb[0] * 255.0f + 0.5f);
-            a_color.green = static_cast<std::uint8_t>(rgb[1] * 255.0f + 0.5f);
-            a_color.blue  = static_cast<std::uint8_t>(rgb[2] * 255.0f + 0.5f);
-            a_dirty = true;
+        bool  changed = FUCK::ColorEdit3(a_label, rgb);
+        if (FUCK::IsItemDeactivatedAfterEdit() && Recents().Push(rgb)) {
+            SaveRecents();
         }
+        if (!Recents().Empty()) {
+            const auto picked = Recents().Draw("##recent", rgb);
+            changed |= picked.picked;
+            if (picked.changed) {
+                SaveRecents();
+            }
+        }
+        if (!changed) {
+            return false;
+        }
+        a_color.red = static_cast<std::uint8_t>(rgb[0] * 255.0f + 0.5f);
+        a_color.green = static_cast<std::uint8_t>(rgb[1] * 255.0f + 0.5f);
+        a_color.blue = static_cast<std::uint8_t>(rgb[2] * 255.0f + 0.5f);
+        return true;
     }
 
-    // Skyrim Souls RE loaded? Its unpaused menus are the only reason the
-    // force-pause control matters, so the panel only surfaces that control when
-    // Souls is actually present. Checked once - a plugin cannot load mid-session.
-    bool SkyrimSoulsPresent() {
-        static const bool present = GetModuleHandleA("SkyrimSoulsRE.dll") != nullptr;
-        return present;
+    // A combo over a list of named presets, by name
+    template <class T>
+    bool PresetCombo(const char* a_label, std::span<const T> a_presets, const std::string& a_current, int& a_picked) {
+        std::vector<std::string> shown;
+        std::vector<const char*> names;
+        shown.reserve(a_presets.size());
+        a_picked = -1;
+        for (int i = 0; i < static_cast<int>(a_presets.size()); ++i) {
+            shown.push_back(TitleFirst(a_presets[i].name));
+            if (a_current == a_presets[i].name) {
+                a_picked = i;
+            }
+        }
+        for (const auto& s : shown) {
+            names.push_back(s.c_str());
+        }
+        return FUCK::Combo(a_label, &a_picked, names.data(), static_cast<int>(names.size())) && a_picked >= 0;
     }
 
-    // §4b: display order and labels for the per-menu Souls split. The order is
-    // fixed here because Settings::menus is an unordered_set and a column of
-    // checkboxes that reshuffles between frames is unusable. The ### suffix
-    // keeps each checkbox's ImGui ID unique and stable while the visible text
-    // stays short; FUCK sizes a label on the part in FRONT of the ###, so the
-    // long id costs no width (see [[fuck-tab-item-sizing]]).
-    constexpr std::array<std::pair<const char*, const char*>, 4> kSoulsMenuLabels{ {
-        { "InventoryMenu", "Inventory###soulsLiveInventoryMenu" },
-        { "BarterMenu", "Barter###soulsLiveBarterMenu" },
-        { "ContainerMenu", "Container###soulsLiveContainerMenu" },
-        { "MagicMenu", "Magic###soulsLiveMagicMenu" },
-    } };
+    // SPII's own choices, read and written through FUCK as its page does, so it
+    // takes a change at once. Its INI holds only what differs from its defaults.
+    constexpr const char* kSpii = "ShowPlayerInInventory";
 
-    // The bubble's own scope, on the Menus tab. Same fixed order and same ###
-    // trick as the Souls list above, for the same two reasons: Settings::menus
-    // is an unordered_set and a column of checkboxes that reshuffles between
-    // frames is unusable, and the long id keeps each checkbox's ImGui identity
-    // stable while the visible label stays short.
-    //
-    // ⚠ 'RaceSex Menu' IS DELIBERATELY ABSENT. It genuinely works - the studio,
-    // the space and the lighting all arm in the character editor - but the way
-    // OUT is unsolved: that menu owns a camera of its own and leaving it can
-    // strand the view in the menu's framing. Three attempts did not hold. A
-    // checkbox would make a known-bad exit one click away, so it stays an INI
-    // edit, and Settings::Save writes it back for anyone who made that edit.
-    constexpr std::array<std::pair<const char*, const char*>, 4> kBubbleMenuLabels{ {
-        { "InventoryMenu", "Inventory###bubbleInventoryMenu" },
-        { "MagicMenu", "Magic###bubbleMagicMenu" },
-        { "BarterMenu", "Barter###bubbleBarterMenu" },
-        { "ContainerMenu", "Container###bubbleContainerMenu" },
-    } };
+    struct SpiiChoices {
+        bool inventory = true;
+        bool magic = true;
+        bool crafting = true;
+        bool barter = true;
+        bool merchant = true;
+        bool containers = true;
+        bool followers = true;
+        bool gifts = true;
+        bool pickpocket = true;
+        bool upperBody = false;
+    };
 
-    // Draws left on the lightbulb's request to land on the Lighting tab at the
-    // studio rig (RequestLightingTab). Three, because the first draw only
-    // QUEUES the tab selection and the second is the one that draws the tab
-    // and can scroll it; the third is slack for a frame the popup spends
-    // appearing. Counted down at the end of every draw, so a request that
-    // never met an open panel is spent all the same.
-    int g_lightingTabFrames = 0;
+    SpiiChoices g_spii;
+    int         g_spiiFrames = 0;  // read again about once a second, for changes on SPII's page
 
-    // The panel body. FLICK's Combo is the array form only (no SMF-style
-    // callback), and the preset .name fields are const char*, so each preset
-    // combo gathers its names into a temp vector.
-    void DrawPanel() {
-        auto& cfg   = MTB::Settings::GetSingleton();
-        bool  dirty = false;
-        const ImVec4 kWarn{ 0.95f, 0.75f, 0.25f, 1.0f };
+    bool SpiiLoaded() {
+        static const bool loaded = ::GetModuleHandleW(L"ShowPlayerInInventory.dll") != nullptr;
+        return loaded;
+    }
 
-        // The 3-point studio rig for the Void / Dressing room; drawn in the
-        // Lighting section below.
-        // ⚠⚠ THE CLOCK DECIDES LESS THAN THE PANEL USED TO PRETEND, AND THAT
-        // WAS THE WHOLE "disabled wall". Every control below sat inside one
-        // BeginDisabled(matchTimeAndSeason), so with the clock driving - which
-        // is the SHIPPED DEFAULT - the tab read as a page of dead sliders.
-        // Settings::CurrentLook is the authority on what the clock actually
-        // overrides, and it is exactly two things per light: the COLOUR and the
-        // INTENSITY. It copies the RigLight wholesale first and then writes
-        // `.color` and `.intensity` alone, so `enabled` survives, and
-        // studioRig / rigWithoutSpace / rigBrightness are not in LookValues at
-        // all. Six working controls were greyed out, and one of them was
-        // "Studio rig" itself - the master switch for the entire rig, which a
-        // fresh install therefore could not reach without first turning the
-        // clock off. Only the two the clock really owns are locked now.
-        //
-        // ⚠ AND A LOCKED CONTROL SHOWS THE CLOCK'S VALUE, NOT THE STALE MANUAL
-        // ONE. A greyed swatch displaying a colour that is not the colour on
-        // screen is worse than no swatch: it answers "what is lighting my
-        // character" wrongly. a_look carries what is actually being rendered.
-        const auto drawRig = [&](const MTB::Settings::LookValues& a_look,
-                                 bool a_clockOwnsColours) {
-            dirty |= FUCK::Checkbox("Studio rig (key / fill / rim lights)",
-                                    &cfg.studioRig);
-            Tip("Key, fill and rim lights on your character, like a photo studio. "
-                "Left Ctrl in a menu, or the lightbulb on the button strip, "
-                "switches them off and on for this game session without touching "
-                "this setting");
-            if (cfg.studioRig) {
-                dirty |= FUCK::Checkbox("Also light your character in Off and Scene view",
-                                        &cfg.rigWithoutSpace);
-                Tip("Studio lights on your character with the world still behind you, "
-                    "though anything standing close catches them too");
-                if (FUCK::SliderFloat("Rig brightness", &cfg.rigBrightness, 0.0f, 3.0f, "%.2f")) {
-                    dirty = true;
-                }
-                Tip("Overall strength of the studio rig. 0 turns it off. The clock "
-                    "never touches this one, so it works either way");
-                const auto rigRow = [&](const char* a_label,
-                                        MTB::Settings::RigLight& a_light,
-                                        const MTB::Settings::RigLight& a_shown) {
-                    FUCK::Text("%s", a_label);
-                    FUCK::SameLine(90.0f, 0.0f);
-                    std::string id = std::string("##en") + a_label;
-                    // The ONE checkbox that keeps the manual args. This row
-                    // hand-places a hidden-label tick between its own Text and
-                    // the colour swatch, so alignFar would fling it to the far
-                    // right and break the row. Every LABELLED checkbox in this
-                    // panel now takes FLICK's defaults (alignFar + labelLeft)
-                    // instead, which is what lines them up with the sliders.
-                    //
-                    // ⚠ AND IT STAYS LIVE UNDER THE CLOCK. Turning a light off
-                    // is a layout decision, not a mood one, and CurrentLook
-                    // carries the player's answer through untouched.
-                    dirty |= FUCK::Checkbox(id.c_str(), &a_light.enabled, false, false);
-                    FUCK::SameLine(0.0f, 8.0f);
-                    // Scratch copies while the clock owns them: the widgets are
-                    // disabled so nothing can be written back, and displaying
-                    // the rendered value is the point.
-                    RE::Color shownColor = a_shown.color;
-                    float     shownIntensity = a_shown.intensity;
-                    FUCK::BeginDisabled(a_clockOwnsColours);
-                    id = std::string("Colour##") + a_label;
-                    if (a_clockOwnsColours) {
-                        bool ignored = false;
-                        ColorRow(id.c_str(), shownColor, ignored);
-                    } else {
-                        ColorRow(id.c_str(), a_light.color, dirty);
-                    }
-                    id = std::string("Intensity##") + a_label;
-                    if (a_clockOwnsColours) {
-                        FUCK::SliderFloat(id.c_str(), &shownIntensity, 0.0f, 3.0f, "%.2f");
-                    } else if (FUCK::SliderFloat(id.c_str(), &a_light.intensity,
-                                                 0.0f, 3.0f, "%.2f")) {
-                        dirty = true;
-                    }
-                    FUCK::EndDisabled();
+    const SpiiChoices& Spii() {
+        if (g_spiiFrames-- <= 0) {
+            g_spiiFrames = 60;
+            FUCK::PluginSettings(kSpii).Load([](CSimpleIniA& a_ini) {
+                const SpiiChoices d;
+                const auto get = [&](const char* a_key, bool a_default) {
+                    return a_ini.GetBoolValue("General", a_key, a_default);
                 };
-                rigRow("Key", cfg.rigKey, a_look.key);
-                rigRow("Fill", cfg.rigFill, a_look.fillLight);
-                rigRow("Rim", cfg.rigRim, a_look.rim);
-            }
-        };
+                g_spii.inventory = get("bShowInventory", d.inventory);
+                g_spii.magic = get("bShowMagic", d.magic);
+                g_spii.crafting = get("bShowCrafting", d.crafting);
+                g_spii.barter = get("bShowBarter", d.barter);
+                g_spii.merchant = get("bShowMerchant", d.merchant);
+                g_spii.containers = get("bShowContainers", d.containers);
+                g_spii.followers = get("bShowFollowers", d.followers);
+                g_spii.gifts = get("bShowGifts", d.gifts);
+                g_spii.pickpocket = get("bShowPickpocket", d.pickpocket);
+                g_spii.upperBody = get("bUpperBody", d.upperBody);
+            });
+        }
+        return g_spii;
+    }
 
-        // Pulled out of the Colour filter section (r28b) so the Souls-live
-        // panel can show the same controls without duplicating them. The
-        // filter is a screen grade and hides nothing, so it is safe with the
-        // world running for the same reason the rig is. Caller draws the
-        // SeparatorText, since the two placements want different headings.
-        const auto drawColorFilter = [&] {
-            dirty |= FUCK::Checkbox("Colour filter", &cfg.colorFilter);
-            Tip("Washes the whole shot in a colour, your character included");
-            if (!cfg.colorFilter) {
-                return;
-            }
-            ColorRow("Filter colour", cfg.tintColor, dirty);
-            Tip("The colour washed over the scene");
-            if (FUCK::SliderFloat("Strength", &cfg.tintStrength, 0.0f, 1.0f, "%.2f")) {
-                dirty = true;
-            }
-            Tip("How strongly the colour washes the scene (lower is greyer)");
-            if (FUCK::SliderFloat("Saturation", &cfg.tintSaturation, 0.0f, 1.0f, "%.2f")) {
-                dirty = true;
-            }
-            Tip("Lower is more faded and desaturated");
-            if (FUCK::SliderFloat("Brightness", &cfg.tintBrightness, 0.0f, 1.5f, "%.2f")) {
-                dirty = true;
-            }
-            Tip("Overall brightness of the filtered scene (1.0 leaves it as-is)");
-        };
+    void WriteSpii(const char* a_key, bool a_value) {
+        FUCK::PluginSettings(kSpii).Save([&](CSimpleIniA& a_ini) { a_ini.SetBoolValue("General", a_key, a_value); });
+        g_spiiFrames = 0;
+    }
 
-        dirty |= FUCK::Checkbox("Enable Menu Studio", &cfg.enabled);
-        Tip("Master switch for the whole mod. When off, menus behave normally");
+    // Dresses the scene outside menus, unbound to start with. Kept with FUCK's
+    // keybinds, mouse and keyboard apart from the gamepad
+    FUCK::ManagedHotkey g_dressKey;
 
-        // Skyrim Souls RE runs these menus unpaused; Menu Studio re-pauses them so
-        // the studio has a frozen scene to work with. Offer the opt-out only when
-        // Souls is present, framed as "keep them unpaused" - the inverse of the
-        // stored forcePause. Checked hands the menus back to Souls, and with no
-        // pause the whole studio is inert, so the options below hide.
-        const bool souls = SkyrimSoulsPresent();
+    const FUCK::INI::Fields<FUCK::ManagedHotkey> kDressKeys{ "Dress", {
+        { "Key",    &FUCK::ManagedHotkey::kKey  },
+        { "Mod1",   &FUCK::ManagedHotkey::kMod1 },
+        { "Mod2",   &FUCK::ManagedHotkey::kMod2 },
+        { "GPKey",  &FUCK::ManagedHotkey::gKey  },
+        { "GPMod1", &FUCK::ManagedHotkey::gMod1 },
+        { "GPMod2", &FUCK::ManagedHotkey::gMod2 },
+    } };
 
-        // TABS. The page had grown into one long scroll - view modes, then the
-        // per-menu space list, then the character rows, then the filter, the
-        // background, the stage and finally the lighting rig - and finding any
-        // one control meant reading past all the others. Feet of Skyrim's panel
-        // solves the same problem the same way.
-        //
-        // Each section is a lambda here and a tab at the bottom. Defined in
-        // source order, drawn in tab order: the two are deliberately not the
-        // same, so nothing has to move to be re-grouped.
-        const auto drawSouls = [&] {
-            bool keepUnpaused = !cfg.forcePause;
-            if (FUCK::Checkbox("Keep ALL these menus unpaused (Skyrim Souls)",
-                               &keepUnpaused)) {
-                cfg.forcePause = !keepUnpaused;
-                // r28f: NEVER SILENT. A field session loaded with
-                // forcePause=false and opened its menu with it true, and the
-                // log could not say who flipped it - this checkbox, a stray
-                // click, or a bug - because the click did not log. One line
-                // makes the next such log self-explaining.
-                spdlog::info("Panel: 'Keep ALL these menus unpaused' clicked -> "
-                             "forcePause={} (checkbox now {}).",
-                             cfg.forcePause, keepUnpaused ? "TICKED" : "UNTICKED");
-                dirty = true;
+    void SaveDressKey() {
+        FUCK::PluginSettings{}.SaveKeybinds([](CSimpleIniA& a_ini) { kDressKeys.Save(a_ini, g_dressKey); });
+    }
+
+    // In SPII's order. The merchant is SPII's alone, as the studio stays out of
+    // his shop, so it has no Menu Studio tick and sits under barter
+    struct MenuRow {
+        const char* label;
+        const char* msKey;  // null for SPII's alone
+        const char* spiiKey;
+        bool SpiiChoices::*spii;
+        const char* tip = nullptr;
+    };
+
+    // Translated once, as FUCK's translations last the session
+    const std::array<MenuRow, 9>& MenuRows() {
+        static const std::array<MenuRow, 9> rows{ {
+            { "$MMS_MenuInventory"_T, "InventoryMenu", "bShowInventory", &SpiiChoices::inventory },
+            { "$MMS_MenuMagic"_T, "MagicMenu", "bShowMagic", &SpiiChoices::magic },
+            { "$MMS_MenuCrafting"_T, "CraftingMenu", "bShowCrafting", &SpiiChoices::crafting },
+            { "$MMS_MenuBarter"_T, "BarterMenu", "bShowBarter", &SpiiChoices::barter, "$MMS_MenuBarterTT"_T },
+            { "$MMS_MenuMerchant"_T, nullptr, "bShowMerchant", &SpiiChoices::merchant, "$MMS_MenuMerchantTT"_T },
+            { "$MMS_MenuContainers"_T, "ContainerMenu", "bShowContainers", &SpiiChoices::containers },
+            { "$MMS_MenuFollowers"_T, "ContainerMenu.Follower", "bShowFollowers", &SpiiChoices::followers },
+            { "$MMS_MenuGifts"_T, "GiftMenu", "bShowGifts", &SpiiChoices::gifts },
+            { "$MMS_MenuPickpocketing"_T, "ContainerMenu.Pickpocket", "bShowPickpocket", &SpiiChoices::pickpocket,
+              "$MMS_MenuPickpocketingTT"_T },
+        } };
+        return rows;
+    }
+
+    // The background cards, and their box's padding as last drawn, as FUCK grows
+    // it to clear deep corners
+    constexpr float kCardW = 120.0f, kCardH = 60.0f, kLabelScale = 0.85f;
+
+    // The space between cards, the theme's item spacing, as between its buttons
+    float CardGap() { return FUCK::GetStyleVarVec(ImGuiStyleVar_ItemSpacing).x; }
+    ImVec2          g_cardBoxPad{ -1.0f, -1.0f };
+
+    ImVec2 CardBoxPad() {
+        return g_cardBoxPad.x >= 0.0f ? g_cardBoxPad : FUCK::GetStyleVarVec(ImGuiStyleVar_WindowPadding);
+    }
+
+    // A checkbox's width as last drawn, for centring them in a table column
+    float g_checkW = 0.0f;
+
+    // Moves the cursor so an item a_width wide sits centred in what's left of the cell
+    void CentreNext(float a_width) {
+        const float slack = FUCK::GetContentRegionAvail().x - a_width;
+        if (a_width > 0.0f && slack > 0.0f) {
+            FUCK::SetCursorPosX(FUCK::GetCursorPos().x + std::floor(slack * 0.5f));
+        }
+    }
+
+    bool CentredCheckbox(const char* a_id, bool* a_value) {
+        const bool changed = FUCK::Checkbox(a_id, a_value, false, false);
+        g_checkW = FUCK::GetItemRectSize().x;
+        return changed;
+    }
+
+    void ToggleIn(std::unordered_set<std::string>& a_set, const std::string& a_key, bool a_on) {
+        if (a_on) {
+            a_set.insert(a_key);
+        } else {
+            a_set.erase(a_key);
+        }
+    }
+
+    bool DrawMenus(Settings& a_cfg) {
+        bool        dirty = false;
+        const auto& spii = Spii();
+
+        FUCK::SeparatorText("$MMS_Framing"_T);
+        bool upper = spii.upperBody;
+        FUCK::BeginDisabled(!SpiiLoaded());
+        if (FUCK::Checkbox("$MMS_UpperBody"_T, &upper)) {
+            WriteSpii("bUpperBody", upper);
+        }
+        FUCK::EndDisabled();
+        FUCK::SetTooltip("$MMS_UpperBodyTT"_T);
+
+        FUCK::SeparatorText("$MMS_WhichMenus"_T);
+        // The checkbox columns as wide as their headings, centred over them
+        const std::array<const char*, 2> heads{ "$MMS_Title"_T, "$MMS_SpiiTitle"_T };
+        const float cellPad = 2.0f * FUCK::GetStyleVarVec(ImGuiStyleVar_CellPadding).x;
+        if (FUCK::BeginTable("##menus", 3, FUCK::TableFlags::kSizingStretchSame)) {
+            FUCK::TableSetupColumn("", FUCK::TableColumnFlags::kWidthStretch);
+            for (const char* head : heads) {
+                FUCK::TableSetupColumn(head, FUCK::TableColumnFlags::kWidthFixed,
+                                       FUCK::CalcTextSize(head).x + cellPad);
             }
-            Tip("Hands these menus back to Skyrim Souls and keeps them live, with no "
-                "studio and nothing frozen to pose against. The button strip and its "
-                "gear stay on them, so this tab stays within reach");
-            // ⚠ SAID ON THE PAGE, NOT ONLY ON HOVER. Field, 1.1.7: a player
-            // ticked this, the studio went quiet as designed, and the strip went
-            // with it, gear included; nothing on screen said the two were one
-            // decision, and a reinstall was the only way back. The strip stays
-            // now (ActionBar's dormant draw state), and this line says what the
-            // tick switches off before anyone ticks it.
-            FUCK::TextWrapped("Ticked, the studio is off in those menus. The button "
-                              "strip and its gear stay, so you can come back here.");
-
-            // §4b per-menu split. The studio needs a frozen scene and Souls
-            // exists to keep menus live, so no single menu can be both - but
-            // that is a per-menu conflict, not a global one, and this is where
-            // it stops being all-or-nothing. Only worth showing while the
-            // studio is on at all; when the master is checked every menu is
-            // already live and there is nothing to divide.
-            if (cfg.forcePause) {
-                FUCK::TextDisabled("Or hand individual menus back to Souls:");
-                // Fixed order, not set order: the set is unordered, and a list
-                // of checkboxes that reshuffles between frames is unusable.
-                for (const auto& [key, label] : kSoulsMenuLabels) {
-                    if (!cfg.IsBubbleMenu(key)) {
-                        continue;
-                    }
-                    bool live = cfg.soulsLiveMenus.contains(key);
-                    if (FUCK::Checkbox(label, &live)) {
-                        if (live) {
-                            cfg.soulsLiveMenus.insert(key);
-                        } else {
-                            cfg.soulsLiveMenus.erase(key);
-                        }
+            FUCK::TableNextRow(1);  // ImGuiTableRowFlags_Headers, for the header row's colour
+            FUCK::TableNextColumn();
+            for (const char* head : heads) {
+                FUCK::TableNextColumn();
+                CentreNext(FUCK::CalcTextSize(head).x);
+                FUCK::Text("%s", head);
+            }
+            for (const auto& row : MenuRows()) {
+                const bool spiiOnly = row.msKey == nullptr;
+                FUCK::TableNextRow();
+                FUCK::TableNextColumn();
+                if (spiiOnly) {
+                    FUCK::Indent();
+                }
+                FUCK::AlignTextToFramePadding();
+                FUCK::Text("%s", row.label);
+                if (row.tip) {
+                    FUCK::SetTooltip(row.tip);
+                }
+                if (spiiOnly) {
+                    FUCK::Unindent();
+                }
+                FUCK::PushID(row.spiiKey);
+                FUCK::TableNextColumn();
+                if (!spiiOnly) {
+                    bool on = a_cfg.IsBubbleMenu(row.msKey);
+                    CentreNext(g_checkW);
+                    if (CentredCheckbox("##ms", &on)) {
+                        ToggleIn(a_cfg.menus, row.msKey, on);
                         dirty = true;
                     }
                 }
-                // Every menu handed over is the same end state as the master
-                // checkbox, reached a different way. Say so rather than leaving
-                // a panel full of studio options that cannot apply anywhere,
-                // but do NOT return: unchecking one of these is how they come
-                // back, so the list has to stay reachable.
-                std::size_t live = 0;
-                for (const auto& m : cfg.menus) {
-                    if (cfg.soulsLiveMenus.contains(m)) {
-                        ++live;
-                    }
+                FUCK::TableNextColumn();
+                bool shown = spii.*row.spii;
+                FUCK::BeginDisabled(!SpiiLoaded() || (spiiOnly && !spii.barter));
+                CentreNext(g_checkW);
+                if (CentredCheckbox("##spii", &shown)) {
+                    WriteSpii(row.spiiKey, shown);
                 }
-                if (!cfg.menus.empty() && live == cfg.menus.size()) {
-                    FUCK::TextColored(kWarn,
-                                      "Every menu is live, so the studio has nowhere to run.");
-                }
+                FUCK::EndDisabled();
+                FUCK::PopID();
             }
-        };
-
-        // Without a pause the studio cannot arm, so under Souls + keep-unpaused
-        // most of the panel has nothing to configure. It used to say so and
-        // RETURN, which cost a Souls user the whole page; now it says so once
-        // above the tabs and the tabs that cannot apply simply do not appear.
-        const bool studioInert = souls && !cfg.forcePause;
-        if (studioInert) {
-            // r28: this used to be the end of the panel. A Souls user who kept
-            // their menus live lost the whole page, including the three-point
-            // rig, which never needed the pause in the first place. The staging
-            // half genuinely does need a still scene, so say which half is gone
-            // rather than "the studio is off", and keep the half that works.
-            FUCK::TextColored(kWarn,
-                              "Skyrim Souls is keeping these menus live, so the void, "
-                              "the backdrop and the live-physics posing are off.");
-            FUCK::TextDisabled(
-                "Untick \"Keep ALL these menus unpaused\" on the Skyrim Souls tab "
-                "to pose in a frozen scene.");
-            // ⚠ r28h: NO CHECKBOX for the live lighting. It had one, the field
-            // turned it off while hunting for the missing lights, and the mod
-            // then declined every menu in silence - a whole round lost to a
-            // control that only existed to switch off the thing being tested.
-            //
-            // The user's standing instruction on this feature was "don't even
-            // make them toggles, it works so just let it work with no settings
-            // for it", and this is the second time ignoring that has cost a
-            // round. bStudioInLiveMenus survives as an undocumented INI escape
-            // hatch for a load order we have not seen; it is not a preference.
+            FUCK::EndTable();
         }
 
-        // MENUS - where the studio applies at all, and what has to happen before
-        // it comes up. The bubble's own scope lives here, which is why the
-        // owner-context switch does too: both answer "does the studio engage",
-        // while every other tab answers "what does it do once it has".
-        //
-        // ⚠ NOT GATED ON studioInert, like Lighting and Buttons. A player whose
-        // studio cannot arm is exactly the one who needs to reach this tab.
-        const auto drawMenus = [&] {
-            dirty |= FUCK::Checkbox("Only wake when a mod asks",
-                                    &cfg.waitForOwnerContext);
-            Tip("Menus stay vanilla until a mod that uses Menu Studio opens its "
-                "own window over them");
-            if (cfg.waitForOwnerContext && !MTB::Bubble::OwnerContextProven()) {
-                // A switch that is on and provably doing nothing is worse than
-                // one that is off, so say which of the two states this is in.
-                // Nothing has published a context yet, so menus still bubble
-                // exactly as they did, which is deliberate and would otherwise
-                // be invisible.
-                FUCK::TextDisabled(
-                    "Nothing has asked yet this session, so menus still open as usual.");
+        FUCK::SeparatorText("$MMS_Buttons"_T);
+        dirty |= FUCK::Checkbox("$MMS_ButtonsOnScreen"_T, &a_cfg.actionBar);
+        FUCK::SetTooltip("$MMS_ButtonsOnScreenTT"_T);
+        FUCK::BeginDisabled(!a_cfg.actionBar);
+        for (const auto& button : MTB::ActionBar::Snapshot()) {
+            bool shown = !a_cfg.IsActionHidden(button.id);
+            FUCK::PushID(button.id.c_str());
+            FUCK::Indent();
+            if (FUCK::Checkbox(button.label.c_str(), &shown)) {
+                ToggleIn(a_cfg.hiddenActions, button.id, !shown);
+                dirty = true;
             }
-
-            FUCK::SeparatorText("Which menus");
-            // ⚠ GREYED, NOT HIDDEN, WHILE THE STUDIO WAITS TO BE ASKED. With
-            // that switch on, no menu wakes on its own, so this list has nothing
-            // left to decide and offering it live would promise something it
-            // cannot deliver. Hiding it would be worse: the player would be left
-            // wondering where their menu list went, and the answer is one
-            // checkbox above. Disabled says both things at once - it is still
-            // there, and this is what turned it off.
-            const bool menuListInert = cfg.waitForOwnerContext;
-            FUCK::BeginDisabled(menuListInert);
-            // ⚠ THE TIMING IS NOT A DETAIL, IT IS THE FIRST THING A PLAYER WILL
-            // THINK IS BROKEN. Ownership of a menu is decided once, at its open,
-            // and remembered until its close - the r19c rule that keeps a
-            // mid-menu settings change from stranding an armed bubble in
-            // gameplay. So unticking the menu you are standing in does nothing
-            // until you close it, and a panel that did not say so would read as
-            // a dead checkbox.
-            FUCK::TextWrapped(
-                "Untick one to leave that menu completely alone. A change here "
-                "applies the next time that menu opens, not to the one you are "
-                "in now.");
-            for (const auto& [key, label] : kBubbleMenuLabels) {
-                bool on = cfg.IsBubbleMenu(key);
-                if (FUCK::Checkbox(label, &on)) {
-                    if (on) {
-                        cfg.menus.insert(key);
-                    } else {
-                        cfg.menus.erase(key);
-                    }
-                    dirty = true;
-                }
-            }
-            if (cfg.menus.empty()) {
-                FUCK::TextColored(kWarn,
-                                  "No menus left, so Menu Studio has nowhere to run.");
-            }
-            FUCK::TextDisabled(
-                "The character editor is left out on purpose. It works, but "
-                "leaving it can strand the camera, so adding it is an INI edit.");
+            FUCK::Unindent();
+            FUCK::PopID();
+        }
+        FUCK::EndDisabled();
+        // Shown on and locked while ShowRaceMenu NG is on, as the full editor's
+        // always used then. The setting's kept for if it's ever removed
+        if (MTB::ActionBar::ShowRaceMenuNGEnabled()) {
+            bool always = true;
+            FUCK::BeginDisabled(true);
+            FUCK::Checkbox("$MMS_FullRaceMenu"_T, &always);
             FUCK::EndDisabled();
-            if (menuListInert) {
-                FUCK::TextDisabled(
-                    "These are waiting on \"Only wake when a mod asks\" above.");
-            }
-        };
-
-        // CHARACTER - your character, the camera that looks at them, and the
-        // other 3D the menu puts on screen.
-        //
-        // ⚠ FOUR SECTIONS RATHER THAN ONE RUN OF FOURTEEN CONTROLS (author,
-        // 2026-08-13: "it's quite messy"). The camera half is most of the tab
-        // and it was a flat column with a single heading in the middle of it, so
-        // finding "how far out can I go" meant reading past the pan range and
-        // the drag region. The four camera groups answer four different
-        // questions: how it moves, how near and far it goes, how the framing
-        // slides, and where a drag is allowed to start.
-        const auto drawCharacter = [&] {
-            FUCK::SeparatorText("Your character");
-            dirty |= FUCK::Checkbox("Always freeze the character", &cfg.freezeCharacter);
-            // "Always" is load-bearing, not decoration: Menu Studio already
-            // freezes on its own whenever a caught pose cannot settle (mid-air,
-            // mid-attack, furniture, and a locomotion graph that will not leave
-            // its walk clip). A plain "Freeze the character" read as "this is
-            // the only time freezing happens", which is not true.
-            Tip("Holds the caught frame in every menu, instead of only when a "
-                "pose cannot settle on its own");
-            dirty |= FUCK::Checkbox("Spin the character", &cfg.previewSpin);
-            Tip("Turn your character with the right mouse or the right stick, "
-                "hair and cloth swinging as they go");
-            // Only meaningful with SPIM loaded - it is the one mod known to
-            // rotate on the same right-drag. Hidden otherwise, like the Souls
-            // toggle. Beside the spin it modifies now, rather than stranded at
-            // the bottom of the tab underneath the camera settings.
-            if (cfg.previewSpin && MTB::OwnView::SpimPresent()) {
-                dirty |= FUCK::Checkbox("Override Show Player In Menus rotation",
-                                        &cfg.overrideSpimRotation);
-                Tip("Stops Show Player In Menus turning your character too, so "
-                    "one drag no longer spins you twice as far");
-            }
-
-            FUCK::SeparatorText("Camera");
-            dirty |= FUCK::Checkbox("Move the camera", &cfg.studioCamera);
-            Tip("Drag with the left mouse to swing the camera around your "
-                "character and roll the wheel to move in and out");
-            if (cfg.studioCamera) {
-                // ⚠ EVERY SLIDER OWNS ITS OWN TOOLTIP NOW, AND TWO DID NOT. Tip
-                // describes the item JUST DRAWN, and these three sliders were
-                // drawn in a row followed by two Tip calls - so both landed on
-                // the third one, "Smoothing" showed the zoom step's text, and
-                // "Swing speed" and "Zoom step" had no tooltip at all.
-                FUCK::TextDisabled("How it moves");
-                if (FUCK::SliderFloat("Swing speed", &cfg.cameraOrbitSensitivity,
-                                      0.001f, 0.02f, "%.4f")) {
-                    dirty = true;
-                }
-                Tip("How far the camera swings for a given drag of the mouse");
-                if (FUCK::SliderFloat("Zoom step", &cfg.cameraTrackStep, 0.02f,
-                                      0.20f, "%.3f")) {
-                    dirty = true;
-                }
-                Tip("How far one notch of the wheel takes you along the whole "
-                    "zoom range. The default crosses it in about fifteen notches");
-                if (FUCK::SliderFloat("Smoothing", &cfg.cameraSmoothing, 0.0f, 1.0f,
-                                      "%.2f")) {
-                    dirty = true;
-                }
-                Tip("How much the camera trails your hand. Left follows almost "
-                    "exactly, right drifts after it");
-
-                FUCK::TextDisabled("How near and far it goes");
-                if (FUCK::SliderFloat("Closest approach", &cfg.cameraMinDistance,
-                                      25.0f, 300.0f, "%.0f")) {
-                    dirty = true;
-                }
-                Tip("How near the camera may come. Raise it if the view ends up "
-                    "inside your character, lower it for a tighter close-up");
-                if (FUCK::SliderFloat("Furthest out", &cfg.cameraMaxDistance, 0.0f,
-                                      900.0f, "%.0f")) {
-                    dirty = true;
-                }
-                Tip("How far out you can go. Set 0 to work it out from the space "
-                    "around you instead, which in the Void and the Dressing room "
-                    "is the dome you are standing in. You can always push a "
-                    "little past the limit; the camera eases back");
-                if (FUCK::SliderFloat("Opening distance", &cfg.cameraOpenDistance,
-                                      60.0f, 600.0f, "%.0f")) {
-                    dirty = true;
-                }
-                Tip("Where the camera starts when the menu opened on somebody "
-                    "else, which happens in a follower editor. Menus framed on "
-                    "the character you are circling keep their own distance");
-
-                FUCK::TextDisabled("Keeping your framing");
-                dirty |= FUCK::Checkbox("Open on the framing I left",
-                                        &cfg.rememberFraming);
-                Tip("The swing, zoom and slide you finished with come back the "
-                    "next time a menu opens, so a full-body view stays a "
-                    "full-body view. Recentre to go back to the opening shot "
-                    "and it stops coming back");
-                if (cfg.rememberFraming) {
-                    // ⚠ SAYS WHETHER THERE IS ONE, because "it isn't working"
-                    // and "I haven't made one yet" look identical from here.
-                    if (cfg.framingSaved) {
-                        FUCK::TextDisabled(
-                            "Remembering a shot swung %.0f degrees, %s the "
-                            "opening distance.",
-                            cfg.framingYaw * 57.2957795f,
-                            cfg.framingZoom > 0.0f ? "nearer than"
-                            : cfg.framingZoom < 0.0f ? "further out than"
-                                                     : "at");
-                    } else {
-                        FUCK::TextDisabled(
-                            "Nothing remembered yet. Frame a shot you like and "
-                            "close the menu.");
-                    }
-                }
-
-                FUCK::TextDisabled("Sliding the framing");
-                dirty |= FUCK::Checkbox("Middle click recentres",
-                                        &cfg.middleClickRecentre);
-                Tip("A middle click over your character puts the camera back "
-                    "where the menu opened it. Holding and dragging the middle "
-                    "button pans either way");
-                if (FUCK::SliderFloat("Pan speed", &cfg.cameraPanSensitivity,
-                                      0.0001f, 0.0015f, "%.5f")) {
-                    dirty = true;
-                }
-                Tip("How fast the picture slides while you hold the middle mouse "
-                    "and drag");
-                if (FUCK::SliderFloat("Pan range", &cfg.cameraPanRange, 0.0f,
-                                      1.5f, "%.2f")) {
-                    dirty = true;
-                }
-                Tip("How far the framing may sit off your character sideways or "
-                    "upward, as a share of their height. Push past the edge and "
-                    "the shot eases back");
-                if (FUCK::SliderFloat("Pan range downward",
-                                      &cfg.cameraPanRangeDown, 0.0f, 2.0f,
-                                      "%.2f")) {
-                    dirty = true;
-                }
-                Tip("How far the framing may go down. Larger than the other ranges "
-                    "on purpose: a close shot sits at eye level, so the feet are "
-                    "almost a whole body below it. Raise it if you cannot reach "
-                    "them");
-
-                // ⚠ THE ONE CONTROL THAT IS NOT A PREFERENCE. Whether a drag
-                // reaches the camera or the menu is decided by this region, and
-                // every UI skin puts its item list somewhere different, so a
-                // player on a skin we have never seen needs to be able to move
-                // it. Saying that plainly is the difference between a tuning
-                // step and a bug report. Last in the section because it is the
-                // one nobody should have to touch.
-                FUCK::TextDisabled("Where dragging moves the camera");
-                FUCK::TextWrapped(
-                    "Dragging only moves the camera inside this part of the "
-                    "screen, so clicking still works everywhere your menu puts "
-                    "its list. Widen it if your UI keeps the list somewhere "
-                    "else.");
-                if (FUCK::SliderFloat("Left edge", &cfg.cameraZoneLeft, 0.0f, 1.0f,
-                                      "%.2f")) {
-                    dirty = true;
-                }
-                if (FUCK::SliderFloat("Right edge", &cfg.cameraZoneRight, 0.0f, 1.0f,
-                                      "%.2f")) {
-                    dirty = true;
-                }
-                if (FUCK::SliderFloat("Top edge", &cfg.cameraZoneTop, 0.0f, 1.0f,
-                                      "%.2f")) {
-                    dirty = true;
-                }
-                if (FUCK::SliderFloat("Bottom edge", &cfg.cameraZoneBottom, 0.0f, 1.0f,
-                                      "%.2f")) {
-                    dirty = true;
-                }
-                if (FUCK::Button("Recentre the camera")) {
-                    MTB::StudioCamera::ResetOffsets();
-                }
-                Tip("Puts the camera back where the menu opened it");
-            }
-
-            // ⚠ ITS OWN SECTION, OUTSIDE THE CAMERA BLOCK, AND "HIDE THE
-            // FLOATING ITEM PREVIEW" MOVED OUT TO JOIN IT. That one was nested
-            // camera switch, so a player who turned the camera off could not
-            // reach it at all - the live example the context-gate design note
-            // cites for why nesting a control inside an unrelated one is a bug
-            // rather than a layout. Neither has anything to do with the camera
-            // being on: the menu puts an item on the 3D stage either way.
-            FUCK::SeparatorText("Floating item preview");
-            dirty |= FUCK::Checkbox("Hide the floating item preview",
-                                    &cfg.disableItemPreview3D);
-            Tip("Hides Skyrim's floating item preview while you browse, leaving "
-                "your character alone on the 3D stage");
-            dirty |= FUCK::Checkbox("Enter inspect mode only with its control",
-                                    &cfg.inspectNeedsHotkey);
-            Tip("Keeps the wheel on your character until you use the inspect "
-                "control; item controls work normally once inspect mode opens");
-            // The two per-case freeze toggles live on the Experimental tab. They
-            // were here, under a one-line caveat that could not be worded both
-            // unambiguously and short enough to survive the panel width. A tab
-            // whose NAME is the caveat solves it without any caption at all.
-            // "Show my weapon in hand" was here and is GONE (user, 2026-07-21:
-            // "it doesn't do anything and i don't think we should have it
-            // anyways"). The bWeaponPreviewInMenus key still exists and still
-            // works for anyone who has set it - only the control is withdrawn,
-            // so nobody's saved INI changes meaning under them.
-        };
-
-        // SCENE - the space around you, and what fills it.
-        // EXPERIMENTAL - settings that trade a known-good behaviour for a
-        // livelier one, and can look wrong. The tab name is the warning, which
-        // is why nothing in here needs a caption explaining itself.
-        const auto drawExperimental = [&] {
-            FUCK::TextDisabled("These trade a reliable pose for a livelier one.");
-            FUCK::SeparatorText("Freezing");
-            // "Freeze poses that cannot settle" lived here. Its only consumer
-            // was the settle loop 0.7.4 deleted, so the checkbox moved, saved
-            // and did nothing at all. A control that lies is worse than a
-            // missing one; if the behaviour ever comes back, so does this.
-            dirty |= FUCK::Checkbox("Freeze while drawing or sheathing",
-                                    &cfg.freezeDrawSheathe);
-            Tip("On, a menu opened part way through drawing or putting away a "
-                "weapon holds that frame. Off, the animation finishes and can "
-                "leave the wrong stance");
-            if (cfg.freezeCharacter) {
-                FUCK::TextColored(kWarn, "\"Always freeze the character\" is on, so "
-                                         "these do nothing.");
-            }
-        };
-
-        // The strip and everything on it. Its own tab rather than a corner of
-        // Scene, because the list of buttons grows with the load order and a
-        // section that changes size under the player belongs somewhere it can.
-        const auto drawButtons = [&] {
-            dirty |= FUCK::Checkbox("Buttons on screen", &cfg.actionBar);
-            Tip("A small strip of buttons over the menu, for the mods that "
-                "offer one");
-            if (cfg.actionBar) {
-                if (FUCK::SliderFloat("Buttons across", &cfg.actionBarX, 0.0f, 0.95f,
-                                      "%.2f")) {
-                    dirty = true;
-                }
-                Tip("Where the strip's corner button sits, from the left edge of "
-                    "the screen. The other buttons run leftward from it");
-                if (FUCK::SliderFloat("Buttons down", &cfg.actionBarY, 0.0f, 0.95f,
-                                      "%.2f")) {
-                    dirty = true;
-                }
-                Tip("Where the strip sits from the top of the screen");
-
-                // ⚠ HERE RATHER THAN IN A THEME TAB OF ITS OWN. It is one
-                // control, and a tab is navigation you have to find before you
-                // can change anything. It sits with the strip because the strip
-                // is what it visibly changes; if a second theme control ever
-                // arrives, that is when a tab earns its place.
-                FUCK::SeparatorText("Corners");
-                {
-                    int style = cfg.frameStyle;
-                    // Order matches the INI values, which are the wire format.
-                    const char* const kItems[] = { "Follow the theme (default)",
-                                                   "Always carved",
-                                                   "Always plain" };
-                    if (FUCK::Combo("Corner style", &style, kItems, 3)) {
-                        cfg.frameStyle = style;
-                        dirty          = true;
-                    }
-                    Tip("How the button tiles are cornered. Auto is the default: "
-                        "carved under the themes listed in sCarvedPresets, plain "
-                        "everywhere else, and a theme switch needs no restart. The "
-                        "carve was drawn to sit inside Vel'dun");
-                }
-
-                FUCK::SeparatorText("Which buttons");
-                const auto buttons = MTB::ActionBar::Snapshot();
-                if (buttons.empty()) {
-                    FUCK::TextWrapped(
-                        "Nothing has registered a button yet. Menu Studio adds its "
-                        "own when a menu opens, and other mods add theirs as they "
-                        "load.");
-                } else {
-                    FUCK::TextWrapped(
-                        "Untick one to take it off the strip. Buttons other mods "
-                        "add appear here on their own, and a new one always starts "
-                        "switched on.");
-                    for (const auto& b : buttons) {
-                        // ⚠ THE CHECKBOX SHOWS THE OPPOSITE OF WHAT IS STORED.
-                        // The setting is the HIDDEN set (see Settings.h for why
-                        // it has to be), and a list of tickboxes reading "hide
-                        // this" beside a heading reading "which buttons" is the
-                        // kind of double negative nobody parses correctly at a
-                        // glance. Shown is the honest label; the flip happens
-                        // here, once.
-                        bool shown = !cfg.IsActionHidden(b.id);
-                        FUCK::PushID(b.id.c_str());
-                        if (FUCK::Checkbox(b.label.c_str(), &shown)) {
-                            if (shown) {
-                                cfg.hiddenActions.erase(b.id);
-                            } else {
-                                cfg.hiddenActions.insert(b.id);
-                            }
-                            dirty = true;
-                        }
-                        FUCK::PopID();
-                    }
-                }
-            }
-        };
-
-        const auto drawScene = [&] {
-        FUCK::SeparatorText("Space");
-        // The CONFIGURED mode: while a menu that opted out of the space is
-        // open, cfg.declutterMode is a temporary 0, so the panel must edit and
-        // display declutterModeIni or it would fight the per-menu resolve.
-        if (int mode = cfg.declutterModeIni;
-            FUCK::Combo("Space around you", &mode, kViewModes.data(),
-                        static_cast<int>(kViewModes.size()))) {
-            cfg.declutterModeIni = mode;
-            cfg.declutterMode    = mode;  // live for the menu already open
-            dirty = true;
+        } else {
+            dirty |= FUCK::Checkbox("$MMS_FullRaceMenu"_T, &a_cfg.fullRaceMenu);
         }
-        Tip(kViewModeTips[cfg.declutterModeIni]);
-        // Per-menu space (NymerethRole): keep the backdrop for your own
-        // character menus and drop it where you are looking at someone else's
-        // things. Only the space is affected - the pause, the physics and the
-        // live character still apply in every menu the mod covers.
-        if (cfg.declutterModeIni != 0) {
-            const auto spaceMenuRow = [&](const char* a_label, const char* a_menu,
-                                          const char* a_tip) {
-                bool on = cfg.spaceMenus.contains(a_menu);
-                if (FUCK::Checkbox(a_label, &on)) {
-                    if (on) {
-                        cfg.spaceMenus.insert(a_menu);
-                    } else {
-                        cfg.spaceMenus.erase(a_menu);
-                    }
-                    dirty = true;
-                }
-                Tip(a_tip);
-            };
-            FUCK::TextDisabled("%s", "Show that space in:");
-            spaceMenuRow("Inventory", "InventoryMenu",
-                         "Your own inventory, the usual place to look at your character");
-            spaceMenuRow("Magic", "MagicMenu", "Your own magic menu");
-            spaceMenuRow("Container", "ContainerMenu",
-                         "Chests, and looting followers or bodies. Turn this off if you "
-                         "only want the backdrop for your own menus");
-            spaceMenuRow("Barter", "BarterMenu",
-                         "Trading with merchants. Turn this off if you only want the "
-                         "backdrop for your own menus");
-        }
-        // NO PANEL ROW for the weapon-swap stance fix. It is correct behaviour,
-        // not a preference: without it the character holds a new weapon in the
-        // old weapon's stance, which nobody would choose. bLiveEquipNotifyInMenus
-        // stays in the INI as an escape hatch for a load order we have not seen,
-        // deliberately undocumented so it does not read as a supported choice.
-        dirty |= FUCK::Checkbox("Camera ignores walls", &cfg.bypassCameraCollision);
-        Tip("The camera slips through walls instead of shoving in close, which "
-            "reads better in the void than in a real room");
+        FUCK::SetTooltip("$MMS_FullRaceMenuTT"_T);
 
-        // The colour filter moved to the Lighting tab - it is a look, not a
-        // piece of the scene, and it belongs beside the mood and the rig.
-
-        FUCK::SeparatorText("Background");
-        // The background picker is CARDS (user 2026-08-20, FR-style): a
-        // picture is picked by its look, not by a name in a combo. Two
-        // accordions - the shipped backgrounds and the installed packs;
-        // an image pack's card shows the image itself, anything without one
-        // (star domes, the blank sphere) draws a named tile. The click does
-        // exactly what the old combo did.
-        const auto backgrounds = MTB::Settings::BackgroundPresets();
-        int bgIdx = -1;
-        for (int i = 0; i < static_cast<int>(backgrounds.size()); ++i) {
-            if (cfg.backdropBackground == backgrounds[i].name) {
-                bgIdx = i;
+        // Outside menus, as within one the menu decides. Unmap in a column of its
+        // own, by its width as last drawn, as the hotkey takes the row's far end
+        FUCK::SeparatorText("$MMS_Hotkey"_T);
+        static float s_unmapW = 0.0f;
+        if (FUCK::BeginTable("##dresskey", 2, FUCK::TableFlags::kNone)) {
+            FUCK::TableSetupColumn("", FUCK::TableColumnFlags::kWidthStretch);
+            FUCK::TableSetupColumn("", FUCK::TableColumnFlags::kWidthFixed, s_unmapW);
+            FUCK::TableNextRow();
+            FUCK::TableNextColumn();
+            FUCK::DrawManagedHotkey("$MMS_DressHotkey"_T, g_dressKey);
+            FUCK::SetTooltip("$MMS_DressHotkeyTT"_T);
+            FUCK::TableNextColumn();
+            FUCK::BeginDisabled(g_dressKey.isBinding || (g_dressKey.kKey == 0 && g_dressKey.gKey == 0));
+            if (FUCK::Button("$MMS_Unmap"_T)) {
+                g_dressKey.Clear();
+                SaveDressKey();
             }
+            FUCK::EndDisabled();
+            s_unmapW = FUCK::GetItemRectSize().x;
+            FUCK::EndTable();
         }
-        // Thumbnails load once per image path and live for the session; a
-        // format FUCK cannot read falls back to the named tile, so the picker
-        // never depends on the loader.
+
+        // FUCK's shared camera settings, which it saves itself, its speeds under
+        // its own Camera Feel header
+        FUCK::SeparatorText("$MMS_Camera"_T);
+        FUCK::DrawCameraSettings(FUCK::CameraSettingsFlags::kSpeeds);
+        return dirty;
+    }
+
+    // Background cards: the shipped ones, then each pack's group
+    bool DrawBackgrounds(Settings& a_cfg) {
+        bool       dirty = false;
+        const auto backgrounds = Settings::BackgroundPresets();
+
         static std::unordered_map<std::string, FUCK::Image> s_thumbs;
         const auto thumbFor = [&](const MTB::BackgroundPreset& a_bg) -> FUCK::Image* {
             const bool hasThumb = a_bg.thumb && *a_bg.thumb;
@@ -807,385 +359,351 @@ namespace {
             }
             auto it = s_thumbs.find(a_bg.name);
             if (it == s_thumbs.end()) {
-                // An explicit thumb= first (the sky harvest bakes one from
-                // the dome's own texture), then the image's baked PNG
-                // sibling (FUCK reads PNG, not DDS), then the DDS itself as
-                // a last attempt.
                 FUCK::Image img;
                 if (hasThumb) {
-                    img = FUCK::Image{
-                        MTB::BackdropImagePolicy::Rooted(a_bg.thumb).c_str()
-                    };
+                    img = FUCK::Image{ MTB::BackdropImagePolicy::Rooted(a_bg.thumb).c_str() };
                 }
                 if (!img.IsLoaded() && hasImage) {
                     const std::string rooted = MTB::BackdropImagePolicy::Rooted(a_bg.image);
-                    img = FUCK::Image{
-                        MTB::BackdropImagePolicy::ThumbSibling(rooted).c_str()
-                    };
+                    img = FUCK::Image{ MTB::BackdropImagePolicy::ThumbSibling(rooted).c_str() };
                     if (!img.IsLoaded()) {
                         img = FUCK::Image{ rooted.c_str() };
                     }
-                }
-                if (!img.IsLoaded()) {
-                    spdlog::info("panel: no readable thumbnail for '{}', the card "
-                                 "shows its name instead.", a_bg.name);
                 }
                 it = s_thumbs.emplace(a_bg.name, std::move(img)).first;
             }
             return it->second.IsLoaded() ? &it->second : nullptr;
         };
-        // A label longer than its card bleeds into the neighbour (field
-        // screenshot: names overlapping columns); trim to the card's width.
-        const auto fitLabel = [](const std::string& a_name, float a_width) {
+
+        const auto fitLabel = [](std::string a_name, float a_width) {
             if (FUCK::CalcTextSize(a_name.c_str()).x <= a_width) {
                 return a_name;
             }
-            std::string s = a_name;
-            while (s.size() > 1 &&
-                   FUCK::CalcTextSize((s + "..").c_str()).x > a_width) {
-                s.pop_back();
+            while (a_name.size() > 1 && FUCK::CalcTextSize((a_name + "..").c_str()).x > a_width) {
+                a_name.pop_back();
             }
-            return s + "..";
+            return a_name + "..";
         };
-        // The image button pads the picture with FramePadding on every side,
-        // so a card on screen is wider than kCardW. The field grid ran off
-        // the right edge when the wrap counted columns from the bare width;
-        // the wrap measures the drawn card instead and asks whether one more
-        // of them still fits. Computed HERE, above the lambda, because the
-        // box height below is built from the same numbers: two copies of
-        // this arithmetic is how the box and its rows drift apart.
-        constexpr float kCardW = 120.0f, kCardH = 60.0f, kGap = 6.0f;
-        // Card names draw below panel size: at full size most pack names
-        // ellipsized after two words (field ask). The measurement and the
-        // draw sit under the same scale or fitLabel trims for the wrong font.
-        constexpr float kLabelScale = 0.85f;
-        const ImVec2 cardPad   = FUCK::GetStyleVarVec(ImGuiStyleVar_FramePadding);
-        const ImVec2 rowGap    = FUCK::GetStyleVarVec(ImGuiStyleVar_ItemSpacing);
+
+        constexpr ImVec4 kGold{ 0.87f, 0.72f, 0.35f, 1.0f };
+        const ImVec2 cardPad = FUCK::GetStyleVarVec(ImGuiStyleVar_FramePadding);
+        const ImVec2 rowGap = FUCK::GetStyleVarVec(ImGuiStyleVar_ItemSpacing);
         const float  cardOuterW = kCardW + 2.0f * cardPad.x;
         const float  cardOuterH = kCardH + 2.0f * cardPad.y;
         FUCK::SetWindowFontScale(kLabelScale);
-        const float  labelH     = FUCK::CalcTextSize("A").y;
+        const float labelH = FUCK::CalcTextSize("A").y;
         FUCK::SetWindowFontScale(1.0f);
-        // One card row as stacked: picture, spacing, label, spacing to the
-        // next row. The thumbless tile keeps the same pitch through its
-        // spacer Dummy, which is what lets one number describe both kinds.
-        const float  rowPitch   = cardOuterH + rowGap.y + labelH + rowGap.y;
+        const float rowPitch = cardOuterH + rowGap.y + labelH + rowGap.y;
+
         const auto drawCards = [&](const std::vector<int>& a_indices) {
-            const ImVec4 kGold{ 0.87f, 0.72f, 0.35f, 1.0f };
-            const float rowRight =
-                FUCK::GetCursorScreenPos().x + FUCK::GetContentRegionAvail().x;
-            bool first = true;
+            const float rowRight = FUCK::GetCursorScreenPos().x + FUCK::GetContentRegionAvail().x;
+            bool        first = true;
             for (const int i : a_indices) {
                 const auto& bg = backgrounds[i];
-                if (!first &&
-                    FUCK::GetItemRectMax().x + kGap + cardOuterW <= rowRight) {
-                    FUCK::SameLine(0.0f, kGap);
+                if (!first && FUCK::GetItemRectMax().x + CardGap() + cardOuterW <= rowRight) {
+                    FUCK::SameLine(0.0f, CardGap());
                 }
                 first = false;
                 FUCK::PushID(i);
                 FUCK::BeginGroup();
-                const bool selected = i == bgIdx;
-                bool clicked = false;
-                bool hovered = false;
-                auto* thumb = thumbFor(bg);
-                if (thumb) {
+                const bool        selected = a_cfg.backdropBackground == bg.name;
+                const std::string label = fitLabel(TitleFirst(bg.name), kCardW);
+                bool              clicked = false;
+                if (auto* thumb = thumbFor(bg)) {
                     if (selected) {
-                        FUCK::PushStyleColor(ImGuiCol_Button, kGold);
+                        FUCK::PushStyleColor(ImGuiCol_Border, kGold);
                     }
-                    clicked = FUCK::ImageButton("##card", thumb->GetID(),
-                                                ImVec2(kCardW, kCardH));
+                    // The picture fills the whole card, framed and clipped to the theme's corners
+                    clicked = FUCK::ImageButton("##card", thumb->GetID(), ImVec2(cardOuterW, cardOuterH));
                     if (selected) {
                         FUCK::PopStyleColor(1);
                     }
-                    hovered = FUCK::IsItemHovered();
-                    // The picture cannot say its own name; the label under it
-                    // does, gold when this is the one on the void.
+                    const bool hovered = FUCK::IsItemHovered();
                     FUCK::SetWindowFontScale(kLabelScale);
-                    const std::string label = fitLabel(TitleFirst(bg.name), kCardW);
-                    if (selected) {
-                        FUCK::TextColored(kGold, "%s", label.c_str());
-                    } else {
-                        FUCK::TextDisabled("%s", label.c_str());
-                    }
+                    selected ? FUCK::TextColored(kGold, "%s", label.c_str()) : FUCK::TextDisabled("%s", label.c_str());
                     FUCK::SetWindowFontScale(1.0f);
+                    if (hovered) {
+                        FUCK::SetTooltip(TitleFirst(bg.name).c_str());
+                    }
                 } else {
-                    // A thumbless pack still draws as a card: the same outer
-                    // size as an image card with the name centred where the
-                    // picture would be, so it keeps the row's rhythm instead
-                    // of breaking it. The tile IS its own label - a second
-                    // one under it read as a doubled name in the field - so
-                    // a spacer stands in for the label line.
-                    FUCK::PushStyleVar(ImGuiStyleVar_SelectableTextAlign,
-                                       ImVec2(0.5f, 0.5f));
+                    FUCK::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.5f, 0.5f));
                     FUCK::SetWindowFontScale(kLabelScale);
-                    clicked = FUCK::Selectable(fitLabel(TitleFirst(bg.name), kCardW).c_str(),
-                                               selected, 0,
-                                               ImVec2(cardOuterW, cardOuterH));
+                    clicked = FUCK::Selectable(label.c_str(), selected, 0, ImVec2(cardOuterW, cardOuterH));
                     FUCK::SetWindowFontScale(1.0f);
                     FUCK::PopStyleVar(1);
-                    hovered = FUCK::IsItemHovered();
                     FUCK::Dummy(ImVec2(cardOuterW, labelH));
-                }
-                if (hovered) {
-                    const auto author = MTB::BackdropPacks::AuthorOf(bg.name);
-                    std::string tip = TitleFirst(bg.name);
-                    if (!author.empty()) {
-                        tip += "\nBackdrop pack by " + std::string{ author };
-                    }
-                    FUCK::SetTooltip(tip.c_str());
                 }
                 FUCK::EndGroup();
                 FUCK::PopID();
                 if (clicked) {
-                    cfg.ApplyBackgroundPreset(bg.name);
+                    a_cfg.ApplyBackgroundPreset(bg.name);
                     dirty = true;
                 }
             }
         };
-        const int builtinCount =
-            (std::min)(static_cast<int>(MTB::BackdropPacks::BuiltinBackgroundCount()),
-                       static_cast<int>(backgrounds.size()));
-        constexpr int kDefaultOpen = 1 << 5;  // ImGuiTreeNodeFlags_DefaultOpen
-        // The card area scrolls inside a fixed-height child: with the sky
-        // harvest the list is dozens of cards, and from the gear button the
-        // panel otherwise runs off the bottom of the screen (field).
-        //
-        // The height is one accordion header plus three whole card rows,
-        // measured from the same metrics the rows draw with. It was a raw
-        // 340.0f, which fits no whole number of rows at any UI scale, so the
-        // box always cut its bottom row through the picture (field, via the
-        // gear popup) and cut more of it the larger the scale.
-        const ImVec2 boxPad = FUCK::GetStyleVarVec(ImGuiStyleVar_WindowPadding);
-        const float  boxH =
-            2.0f * boxPad.y + FUCK::GetFrameHeight() + 3.0f * rowPitch;
-        FUCK::BeginChild("##bgcards", ImVec2(0.0f, boxH), true, 0);
-        std::vector<int> shipped(builtinCount);
-        for (int i = 0; i < builtinCount; ++i) {
-            shipped[i] = i;
+
+        const int builtins = std::min(static_cast<int>(MTB::BackdropPacks::BuiltinBackgroundCount()),
+                                      static_cast<int>(backgrounds.size()));
+        std::vector<int> shipped;
+        for (int i = 0; i < builtins; ++i) {
+            shipped.push_back(i);
         }
-        if (FUCK::CollapsingHeader("Shipped backgrounds", kDefaultOpen)) {
-            drawCards(shipped);
-        }
-        // One accordion per pack group, in encounter order. A pack that names
-        // no group lands in the plain packs accordion; the load-order harvest
-        // names its own, so dozens of skies do not bury the HDRIs.
         std::vector<std::pair<std::string, std::vector<int>>> groups;
-        for (int i = builtinCount; i < static_cast<int>(backgrounds.size()); ++i) {
-            const char* raw = backgrounds[i].group;
-            const std::string label = (raw && *raw) ? raw : "Backdrop packs";
-            auto it = std::find_if(groups.begin(), groups.end(),
-                                   [&](const auto& g) { return g.first == label; });
+        for (int i = builtins; i < static_cast<int>(backgrounds.size()); ++i) {
+            const char*       raw = backgrounds[i].group;
+            const std::string label = raw && *raw ? raw : "$MMS_BackdropPacks"_T;
+            auto it = std::find_if(groups.begin(), groups.end(), [&](const auto& g) { return g.first == label; });
             if (it == groups.end()) {
-                groups.push_back({ label, {} });
-                it = std::prev(groups.end());
+                it = groups.insert(groups.end(), { label, {} });
             }
             it->second.push_back(i);
         }
+
+        // As tall as the cards, up to three rows, so a few don't sit in an empty box
+        const ImVec2 boxPad = CardBoxPad();
+        const float  innerW = FUCK::GetContentRegionAvail().x - 2.0f * boxPad.x;
+        const int    perRow = std::max(1, static_cast<int>((innerW + CardGap()) / (cardOuterW + CardGap())));
+        const auto   rows = [perRow](std::size_t a_count) {
+            return static_cast<float>((static_cast<int>(a_count) + perRow - 1) / perRow);
+        };
+        float contentH = rows(shipped.size()) * rowPitch;
+        for (const auto& group : groups) {
+            contentH += FUCK::GetFrameHeightWithSpacing() + rows(group.second.size()) * rowPitch;
+        }
+        const float boxH = 2.0f * boxPad.y + std::min(contentH, 3.0f * rowPitch) - rowGap.y;
+
+        // The packs headed by their group, the shipped ones not, as they're always there
+        FUCK::BeginChild("##bgcards", ImVec2(0.0f, boxH), true, 0);
+        g_cardBoxPad = FUCK::GetCursorPos();  // where the contents start, which is the padding
+        drawCards(shipped);
         for (const auto& [label, indices] : groups) {
-            FUCK::PushID(label.c_str());
-            if (FUCK::CollapsingHeader(label.c_str(),
-                                       label == "Backdrop packs" ? kDefaultOpen : 0)) {
-                drawCards(indices);
-            }
-            FUCK::PopID();
+            FUCK::SeparatorText(label.c_str());
+            drawCards(indices);
         }
         FUCK::EndChild();
-        if (cfg.declutterMode < 2) {
-            FUCK::TextColored(kWarn, "Only shows in the Void and the Dressing room.");
-        }
-        if (FUCK::SliderFloat("Size", &cfg.backdropDomeRadius,
-                              MTB::BackdropPolicy::kBackgroundRadiusMin,
-                              MTB::BackdropPolicy::kBackgroundRadiusMax, "%.0f")) {
+        return dirty;
+    }
+
+    bool DrawScene(Settings& a_cfg) {
+        bool dirty = false;
+
+        FUCK::SeparatorText("$MMS_Space"_T);
+        const char* modes[] = { "$MMS_SpaceOff"_T, "$MMS_SpaceSceneView"_T, "$MMS_SpaceVoid"_T,
+                                "$MMS_SpaceDressingRoom"_T };
+        const char* tips[] = { "$MMS_SpaceOffTT"_T, "$MMS_SpaceSceneViewTT"_T, "$MMS_SpaceVoidTT"_T,
+                               "$MMS_SpaceDressingRoomTT"_T };
+        if (int mode = a_cfg.declutterModeIni; FUCK::Combo("$MMS_SpaceAroundYou"_T, &mode, modes, 4)) {
+            a_cfg.declutterModeIni = mode;
             dirty = true;
         }
-        Tip("How far away the backdrop sits");
-        if (FUCK::SliderFloat("Height", &cfg.backdropDomeZ, -2048.0f, 2048.0f, "%.0f")) {
-            dirty = true;
-        }
-        Tip("Raises or lowers the backdrop, which is how you frame the nebula on "
-            "a star dome");
-        if (!cfg.backdropBackgroundImage.empty()) {
-            if (FUCK::SliderFloat("Image brightness", &cfg.backdropImageBrightness,
-                                  0.05f, 2.0f, "%.2f")) {
-                dirty = true;
+        FUCK::SetTooltip(tips[a_cfg.declutterModeIni]);
+
+        if (a_cfg.declutterModeIni >= 2) {
+            FUCK::SeparatorText("$MMS_Background"_T);
+            dirty |= DrawBackgrounds(a_cfg);
+            if (!a_cfg.backdropBackgroundImage.empty()) {
+                dirty |= FUCK::SliderFloat("$MMS_ImageBrightness"_T, &a_cfg.backdropImageBrightness, 0.05f, 2.0f, "%.2f");
+                FUCK::SetTooltip("$MMS_ImageBrightnessTT"_T);
             }
-            Tip("Tames a bright picture over the dark studio. Daylight images "
-                "usually want a low value");
-        }
-        dirty |= FUCK::Checkbox("Lock background angle", &cfg.backgroundFaceCamera);
-        Tip("Frames a custom image the same way no matter which way you were "
-            "facing when the menu opened");
-        if (cfg.backgroundFaceCamera) {
-            if (FUCK::SliderFloat("Background rotation", &cfg.backgroundYawOffset,
-                                  -180.0f, 180.0f, "%.0f")) {
-                dirty = true;
-            }
-            Tip("Turns the locked image left or right");
-        }
-        dirty |= FUCK::Checkbox("Custom void colour", &cfg.voidColorOverride);
-        Tip("Overrides the mood and paints the void a colour you pick");
-        if (cfg.voidColorOverride) {
-            ColorRow("Void colour", cfg.voidColor, dirty);
         }
 
-        if (cfg.declutterMode == 3) {
-            FUCK::SeparatorText("Stage");
-            const auto stages = MTB::Settings::StagePresets();
-            std::vector<std::string> stageDisplay;
-            std::vector<const char*> stageNames;
-            stageDisplay.reserve(stages.size());
-            stageNames.reserve(stages.size());
-            int stageIdx = -1;
-            for (int i = 0; i < static_cast<int>(stages.size()); ++i) {
-                stageDisplay.push_back(TitleFirst(stages[i].name));
-                if (cfg.backdropStage == stages[i].name) {
-                    stageIdx = i;
+        if (a_cfg.declutterModeIni == 3) {
+            FUCK::SeparatorText("$MMS_Stage"_T);
+            int picked = -1;
+            if (PresetCombo("$MMS_Stage"_T, Settings::StagePresets(), a_cfg.backdropStage, picked)) {
+                a_cfg.ApplyStagePreset(Settings::StagePresets()[picked].name);
+                dirty = true;
+            }
+            if (picked >= 0) {
+                if (const auto author = MTB::BackdropPacks::AuthorOf(Settings::StagePresets()[picked].name);
+                    !author.empty()) {
+                    FUCK::SetTooltip((std::string{ "$MMS_By"_T } + " " + std::string{ author }).c_str());
                 }
             }
-            for (const auto& d : stageDisplay) {
-                stageNames.push_back(d.c_str());
-            }
-            if (FUCK::Combo("Stage", &stageIdx, stageNames.data(),
-                            static_cast<int>(stageNames.size())) &&
-                stageIdx >= 0) {
-                cfg.ApplyStagePreset(stages[stageIdx].name);
-                dirty = true;
-            }
-            if (stageIdx >= 0) {
-                const auto author = MTB::BackdropPacks::AuthorOf(stages[stageIdx].name);
-                if (!author.empty()) {
-                    Tip(("Stage from a backdrop pack by " + std::string{ author }).c_str());
-                } else {
-                    Tip("The floor and set pieces you stand on in the dressing room");
-                }
-            } else {
-                Tip("The floor and set pieces you stand on in the dressing room");
-            }
-            if (FUCK::SliderFloat("Floor size", &cfg.backdropFloorRadius, 64.0f,
-                                  2048.0f, "%.0f")) {
-                dirty = true;
-            }
-            Tip("How wide the stage floor is");
-            if (FUCK::SliderFloat("Floor height", &cfg.backdropFloorZ, -256.0f,
-                                  256.0f, "%.0f")) {
-                dirty = true;
-            }
-            Tip("Raises or lowers the floor to meet your feet");
         }
+
+        // The heights are the stage's and background's own, so only the sizes
+        if (a_cfg.declutterModeIni < 2 || !Advanced("scene")) {
+            return dirty;
+        }
+        FUCK::Indent();
+        dirty |= FUCK::SliderFloat("$MMS_BackgroundSize"_T, &a_cfg.backdropDomeRadius,
+                                   MTB::BackdropPolicy::kBackgroundRadiusMin, MTB::BackdropPolicy::kBackgroundRadiusMax,
+                                   "%.0f");
+        dirty |= FUCK::Checkbox("$MMS_FollowCamera"_T, &a_cfg.backgroundFaceCamera);
+        FUCK::SetTooltip("$MMS_FollowCameraTT"_T);
+        if (float turn = a_cfg.backgroundYawOffset * 0.017453293f;
+            FUCK::SliderAngle("$MMS_BackgroundAngle"_T, &turn, -180.0f, 180.0f)) {
+            a_cfg.backgroundYawOffset = turn * 57.2957795f;
+            dirty = true;
+        }
+        dirty |= FUCK::Checkbox("$MMS_CustomVoidColour"_T, &a_cfg.voidColorOverride);
+        FUCK::SetTooltip("$MMS_CustomVoidColourTT"_T);
+        if (a_cfg.voidColorOverride) {
+            dirty |= ColorRow("$MMS_VoidColour"_T, a_cfg.voidColor);
+        }
+        if (a_cfg.declutterModeIni == 3) {
+            dirty |= FUCK::SliderFloat("$MMS_FloorSize"_T, &a_cfg.backdropFloorRadius, 64.0f, 2048.0f, "%.0f");
+        }
+        FUCK::Unindent();
+        return dirty;
+    }
+
+    bool DrawLighting(Settings& a_cfg) {
+        bool dirty = false;
+
+        // A custom rig keeps its own colours and strengths over the chosen mood
+        FUCK::SeparatorText("$MMS_Mood"_T);
+        const char* moodSource[] = { "$MMS_MoodTimeAndSeason"_T, "$MMS_MoodChosen"_T, "$MMS_MoodCustom"_T };
+        int         source = a_cfg.matchTimeAndSeason ? 0 : a_cfg.customRig ? 2 : 1;
+        if (FUCK::Combo("$MMS_MoodFrom"_T, &source, moodSource, 3)) {
+            a_cfg.matchTimeAndSeason = source == 0;
+            if (source == 2) {
+                a_cfg.customRig = true;
+            } else if (a_cfg.customRig) {
+                a_cfg.DropCustomRig();
+            }
+            dirty = true;
+        }
+        FUCK::SetTooltip("$MMS_MoodFromTT"_T);
+        if (a_cfg.matchTimeAndSeason) {
+            FUCK::TextDisabled("%s %s", "$MMS_MoodNow"_T, a_cfg.DescribeTimeAndSeason().c_str());
+        } else if (int picked = -1;
+                   PresetCombo("$MMS_Mood"_T, Settings::LightPresets(), a_cfg.lightPreset, picked)) {
+            a_cfg.ApplyLightPreset(Settings::LightPresets()[picked].name);
+            dirty = true;
+        }
+
+        FUCK::SeparatorText("$MMS_StudioRig"_T);
+        dirty |= FUCK::Checkbox("$MMS_StudioRig"_T, &a_cfg.studioRig);
+        FUCK::SetTooltip("$MMS_StudioRigTT"_T);
+        if (!a_cfg.studioRig) {
+            return dirty;
+        }
+        dirty |= FUCK::ScaledSliderFloat("$MMS_RigBrightness"_T, &a_cfg.rigBrightness, 0.0f, 3.0f, 100.0f);
+
+        // Each light on or off, and its colour and strength with a custom rig,
+        // as the mood or the clock sets them otherwise
+        const bool custom = a_cfg.customRig && !a_cfg.matchTimeAndSeason;
+        const auto rigRow = [&](const char* a_label, Settings::RigLight& a_light) {
+            FUCK::PushID(a_label);
+            dirty |= FUCK::Checkbox(a_label, &a_light.enabled);
+            if (custom && a_light.enabled) {
+                FUCK::Indent();
+                dirty |= ColorRow("$MMS_Colour"_T, a_light.color);
+                dirty |= FUCK::SliderFloat("$MMS_Intensity"_T, &a_light.intensity, 0.0f, 3.0f, "%.2f");
+                FUCK::Unindent();
+            }
+            FUCK::PopID();
         };
+        rigRow("$MMS_RigKey"_T, a_cfg.rigKey);
+        rigRow("$MMS_RigFill"_T, a_cfg.rigFill);
+        rigRow("$MMS_RigRim"_T, a_cfg.rigRim);
 
-        // LIGHTING - the mood, the rig and the colour grade over the whole shot.
-        const auto drawLighting = [&] {
-        // ⚠ A STATED CHOICE RATHER THAN A SWITCH THAT KILLS THE PAGE. This was
-        // a checkbox, ticked on a fresh install, and everything under it was
-        // wrapped in one BeginDisabled - so the tab a new player opened was a
-        // page of grey. Two named options say the same thing and read as a
-        // decision they have already made rather than as a broken screen, and
-        // the sections below are now locked one at a time by whether the clock
-        // genuinely decides them. Field feedback 2026-08-30: "lighting settings
-        // overhaul for better UX".
-        FUCK::SeparatorText("Mood");
-        static const char* const kMoodSource[] = { "The time of day and season",
-                                                   "Me, from the list below" };
-        int moodSource = cfg.matchTimeAndSeason ? 0 : 1;
-        if (FUCK::Combo("Mood chosen by", &moodSource, kMoodSource, 2)) {
-            cfg.matchTimeAndSeason = moodSource == 0;
-            dirty = true;
+        if (!Advanced("lighting")) {
+            return dirty;
         }
-        Tip("Whether the game clock picks the lighting for you or you pick it "
-            "yourself. Either way the rig below stays yours");
+        FUCK::Indent();
+        dirty |= FUCK::Checkbox("$MMS_RigWithoutSpace"_T, &a_cfg.rigWithoutSpace);
+        FUCK::SetTooltip("$MMS_RigWithoutSpaceTT"_T);
+        FUCK::Unindent();
+        return dirty;
+    }
 
-        // What is ACTUALLY being rendered right now, clock or not. The rig rows
-        // display this when the clock owns the colours, so a greyed swatch is
-        // still the truth rather than a stale manual value.
-        const auto look = cfg.CurrentLook();
+    bool DrawReset(Settings& a_cfg, MTB::SettingsTab a_tab) {
+        FUCK::Separator();
+        if (!FUCK::Button("$MMS_ResetTab"_T)) {
+            return false;
+        }
+        a_cfg.ResetTab(a_tab);
+        if (a_tab == MTB::SettingsTab::kMenus) {
+            g_dressKey.Clear();
+            SaveDressKey();
+        }
+        return true;
+    }
 
-        if (cfg.matchTimeAndSeason) {
-            FUCK::TextDisabled("Right now: %s.", cfg.DescribeTimeAndSeason().c_str());
-        } else {
-            const auto presets = MTB::Settings::LightPresets();
-            std::vector<std::string> moodDisplay;
-            std::vector<const char*> moodNames;
-            moodDisplay.reserve(presets.size());
-            moodNames.reserve(presets.size());
-            int presetIdx = -1;
-            for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
-                moodDisplay.push_back(TitleFirst(presets[i].name));
-                if (cfg.lightPreset == presets[i].name) {
-                    presetIdx = i;
-                }
-            }
-            for (const auto& d : moodDisplay) {
-                moodNames.push_back(d.c_str());
-            }
-            if (FUCK::Combo("Mood", &presetIdx, moodNames.data(),
-                            static_cast<int>(moodNames.size())) &&
-                presetIdx >= 0) {
-                cfg.ApplyLightPreset(presets[presetIdx].name);
-                dirty = true;
-            }
-            Tip("The lighting look. Sets the colour of the void and the studio rig");
+    // Other plugins' pages, added at load and drawn on the render thread
+    struct Page {
+        std::string title;
+        void (*draw)(void*);
+        void* userdata;
+    };
+    std::mutex        g_pagesLock;
+    std::vector<Page> g_pages;
+
+    void DrawPanel() {
+        auto& cfg = Settings::GetSingleton();
+        // Enable at the tab row's far end, centred on it, by its size as last drawn
+        constexpr ImVec4 kOn{ 0.2f, 0.8f, 0.2f, 1.0f };
+        constexpr ImVec4 kOff{ 0.8f, 0.2f, 0.2f, 1.0f };
+        static ImVec2 s_enableSize{};
+        std::vector<Page> pages;
+        {
+            std::scoped_lock lock{ g_pagesLock };
+            pages = g_pages;
         }
 
-        FUCK::SeparatorText("Studio rig");
-        if (g_lightingTabFrames > 0) {
-            // The heading to the top of the scroll box, so the rig's own
-            // controls are what the right click lands on.
-            FUCK::SetScrollHereY(0.0f);
-        }
-        drawRig(look, cfg.matchTimeAndSeason);
-        // A screen grade, so it is safe with the world running for the same
-        // reason the rig is: it hides nothing. That is also why both survive on
-        // the Souls-live page while everything needing a frozen scene does not.
-        FUCK::SeparatorText("Colour filter");
-        drawColorFilter();
+        // ImGui shrinks tabs that don't fit and FLICK's label then clips, so Enable
+        // takes its own line when it would squeeze them. Tab padding is FLICK's
+        // 8 px at its 30 px reference font
+        const float tabPad = FUCK::GetTextLineHeight() * 8.0f / 30.0f * 2.0f;
+        float       tabsW  = 0.0f;
+        const auto  addTab = [&](const char* a_label) {
+            tabsW += FUCK::CalcTextSize(a_label, nullptr, true).x + tabPad +
+                     FUCK::GetStyleVarVec(ImGuiStyleVar_ItemInnerSpacing).x;
         };
+        addTab("$MMS_TabScene"_T);
+        addTab("$MMS_TabLighting"_T);
+        addTab("$MMS_TabMenus"_T);
+        for (const auto& page : pages) {
+            addTab(FUCK::Translate(page.title.c_str()));
+        }
+        const float avail     = FUCK::GetContentRegionAvail().x;
+        const bool  ownLine   = tabsW > avail - s_enableSize.x - FUCK::GetStyleVarVec(ImGuiStyleVar_ItemSpacing).x;
+        const ImVec2 row      = FUCK::GetCursorPos();
+        FUCK::SetCursorPos(ImVec2{ row.x + avail - s_enableSize.x,
+                                   row.y + (ownLine ? 0.0f : (FUCK::GetFrameHeight() - s_enableSize.y) * 0.5f) });
+        FUCK::PushStyleColor(ImGuiCol_Text, cfg.enabled ? kOn : kOff);
+        bool dirty = FUCK::Checkbox("$MMS_Enable"_T, &cfg.enabled, false);
+        FUCK::PopStyleColor(1);
+        s_enableSize = FUCK::GetItemRectSize();
+        if (!ownLine) {
+            FUCK::SetCursorPos(row);
+        }
 
-        // THE TABS. What a user reaches for most first: their character, then
-        // where the studio applies, then the space around them, then how it is
-        // lit. Character leads on the author's call, 2026-08-13. The Souls
-        // tab only exists when Souls does, and the two tabs that need a frozen
-        // scene disappear when there is not going to be one - rather than
-        // showing controls that silently cannot apply (r28h).
-        if (FUCK::BeginTabBar("##MenuStudio")) {
-            if (!studioInert && FUCK::BeginTabItem("Character")) {
-                drawCharacter();
+        // Greyed while off, the tabs still free to look through, and kept clear of Enable
+        if (FUCK::BeginTabBarWithTrailing("##MenuStudio", ownLine ? 0.0f : s_enableSize.x)) {
+            if (FUCK::BeginTabItem("$MMS_TabScene"_T)) {
+                FUCK::BeginDisabled(!cfg.enabled);
+                dirty |= DrawScene(cfg);
+                dirty |= DrawReset(cfg, MTB::SettingsTab::kScene);
+                FUCK::EndDisabled();
                 FUCK::EndTabItem();
             }
-            // Second: scope is set once and then left alone, while the tab above
-            // is the one a player opens to adjust what they are looking at.
-            // Never hidden by studioInert - see drawMenus.
-            if (FUCK::BeginTabItem("Menus")) {
-                drawMenus();
+            if (FUCK::BeginTabItem("$MMS_TabLighting"_T)) {
+                FUCK::BeginDisabled(!cfg.enabled);
+                dirty |= DrawLighting(cfg);
+                dirty |= DrawReset(cfg, MTB::SettingsTab::kLighting);
+                FUCK::EndDisabled();
                 FUCK::EndTabItem();
             }
-            if (!studioInert && FUCK::BeginTabItem("Scene")) {
-                drawScene();
+            if (FUCK::BeginTabItem("$MMS_TabMenus"_T)) {
+                FUCK::BeginDisabled(!cfg.enabled);
+                dirty |= DrawMenus(cfg);
+                dirty |= DrawReset(cfg, MTB::SettingsTab::kMenus);
+                FUCK::EndDisabled();
                 FUCK::EndTabItem();
             }
-            // Selected programmatically while the lightbulb's request stands;
-            // ImGui honours the flag on the next frame, hence the budget.
-            if (FUCK::BeginTabItem("Lighting", g_lightingTabFrames > 0
-                                                   ? ImGuiTabItemFlags_SetSelected
-                                                   : 0)) {
-                drawLighting();
-                FUCK::EndTabItem();
-            }
-            // NOT gated on studioInert, unlike Character and Scene: the strip
-            // draws over any bubbled menu whether or not the studio has a
-            // scene to build, so its controls always have something to act on.
-            if (FUCK::BeginTabItem("Buttons")) {
-                drawButtons();
-                FUCK::EndTabItem();
-            }
-            if (souls && FUCK::BeginTabItem("Skyrim Souls")) {
-                drawSouls();
-                FUCK::EndTabItem();
-            }
-            // Last on purpose: nobody should land on it by accident.
-            if (!studioInert && FUCK::BeginTabItem("Experimental")) {
-                drawExperimental();
-                FUCK::EndTabItem();
+            // After Menu Studio's own, and not greyed while it's off, as they
+            // aren't its settings
+            for (const auto& page : pages) {
+                FUCK::PushID(page.title.c_str());
+                if (FUCK::BeginTabItem(FUCK::Translate(page.title.c_str()))) {
+                    page.draw(page.userdata);
+                    FUCK::EndTabItem();
+                }
+                FUCK::PopID();
             }
             FUCK::EndTabBar();
         }
@@ -1193,63 +711,107 @@ namespace {
         if (dirty) {
             cfg.Save();
         }
-        if (g_lightingTabFrames > 0) {
-            --g_lightingTabFrames;
-        }
     }
 
-    // FLICK sidebar entry: the user opens FUCK (hotkey / controller menu) and
-    // picks "Menu Studio".
     class SettingsTool : public FUCK::ITool {
     public:
-        const char* Name() const override { return "Menu Studio"; }
+        const char* Name() const override { return "$MMS_Title"_T; }
         void        Draw() override { DrawPanel(); }
+
+        // The hotkey bound as it's set, and pressed outside menus
+        bool OnAsyncInput(const void* a_event) override {
+            if (g_dressKey.isBinding) {
+                if (FUCK::UpdateManagedHotkey(a_event, g_dressKey)) {
+                    SaveDressKey();
+                    return true;
+                }
+                return false;
+            }
+            if (!FUCK::IsMenuOpen() && FUCK::ProcessManagedHotkey(a_event, g_dressKey)) {
+                MTB::Studio::ToggleByKey();
+                return true;
+            }
+            return false;
+        }
+        void OnClose() override { FUCK::AbortManagedHotkey(g_dressKey); }
     };
 
-    SettingsTool g_settingsTool;  // process-lifetime; registered pointer stays valid
-
+    SettingsTool g_settingsTool;
 }
 
 namespace MTB::SettingsUI {
     void Register() {
-        // Soft dependency: without FUCK.dll the mod stays INI-only with one log
-        // line. The name passed here is what FLICK shows in its sidebar / the
-        // registered-plugin panel, so it must read "Menu Studio".
         if (!FUCK::Connect("Menu Studio")) {
-            // ⚠ LOUD ON PURPOSE. FUCK/FLICK has no build for the mid 1.6
-            // runtimes, so users there get a mod with NO VISIBLE SETTINGS and
-            // no way to tell whether that is the intended fallback or a broken
-            // install. Everything still works and every setting is in the INI -
-            // this line is the only place that says so, so it says it in full
-            // and at warn level rather than hiding in the info stream.
-            spdlog::warn("SettingsUI: FLICK (FUCK) is not present, so there is no in-game "
-                         "settings panel on this setup. Nothing is broken. Every setting lives "
-                         "in Data/SKSE/Plugins/MenuStudio.ini and is re-read each time you load "
-                         "a save. FLICK has no build for the mid 1.6 runtimes "
-                         "(1.6.317-1.6.1129).");
-            return;
+            return;  // Connect logs why
         }
+        FUCK::PluginSettings{}.LoadKeybinds([](CSimpleIniA& a_ini) { kDressKeys.Load(a_ini, g_dressKey); });
         FUCK::RegisterTool(&g_settingsTool);
-        spdlog::info("SettingsUI: settings registered as a FLICK (FUCK) sidebar tool. "
-                     "The strip's gear opens the same panel in a popup of its own.");
         ActionBar::Install();
     }
 
-    // ⚠ A POPUP, NOT A WINDOW OF ITS OWN, AND THAT IS WHY THIS IS A BARE
-    // FUNCTION NOW. The gear used to open a registered FUCK::IWindow, which
-    // brings a frame, a title bar and a close button with it, and a titled box
-    // is the wrong shape for a control panel hung off a small round button.
-    // Fitting Room's own gear has always used a popup; this matches it (user,
-    // 2026-08-05: "why can't you do the MS setting like how we do with FR. it
-    // pops up in the same place as the cog, it doesn't have that ugly box").
-    //
-    // The popup is opened by the gear's handler and drawn by the bar, both
-    // inside the bar's own ImGui window, because that is what an ImGui popup
-    // requires: OpenPopup and BeginPopup have to meet in the same context. It
-    // also solves for free every geometry problem the window had - placement,
-    // saved-position fights, and the empty panel that came of moving a window
-    // mid-append - since a popup opens where it was asked for and sizes itself.
+    void SwitchOnSpiiSeparatePoseOnce() {
+        static bool tried = false;
+        if (tried || !SpiiLoaded()) {
+            return;
+        }
+        tried = true;
+
+        bool done = false;
+        FUCK::PluginSettings{}.Load([&](CSimpleIniA& a_ini) {
+            done = a_ini.GetBoolValue("SPII", "bSeparatePoseSwitchedOn", false);
+        });
+        if (done) {
+            return;
+        }
+
+        // 3.0.8 and older have no such option
+        wchar_t path[MAX_PATH]{};
+        ::GetModuleFileNameW(::GetModuleHandleW(L"ShowPlayerInInventory.dll"), path, MAX_PATH);
+        const auto version = REL::GetFileVersion(path);
+        if (!version || !(*version > REL::Version(3, 0, 8, 0))) {
+            return;
+        }
+
+        WriteSpii("bSeparatePose", true);
+        bool on = false;
+        FUCK::PluginSettings(kSpii).Load([&](CSimpleIniA& a_ini) {
+            on = a_ini.GetBoolValue("General", "bSeparatePose", false);
+        });
+        if (!on) {
+            spdlog::warn("Couldn't switch on SPII {}'s separate menu pose; it'll be tried at the next launch.",
+                         version->string("."));
+            return;
+        }
+        FUCK::PluginSettings{}.Save([](CSimpleIniA& a_ini) {
+            a_ini.SetBoolValue("SPII", "bSeparatePoseSwitchedOn", true);
+        });
+        spdlog::info("Switched on SPII {}'s separate menu pose, once. It's SPII's setting from here.",
+                     version->string("."));
+    }
+
     void DrawPanelBody() { DrawPanel(); }
 
-    void RequestLightingTab() { g_lightingTabFrames = 3; }
+    void AddPage(const char* a_title, void (*a_draw)(void*), void* a_userdata) {
+        if (!a_title || !a_draw) {
+            return;
+        }
+        std::scoped_lock lock{ g_pagesLock };
+        std::erase_if(g_pages, [a_draw](const Page& a_page) { return a_page.draw == a_draw; });
+        g_pages.push_back({ a_title, a_draw, a_userdata });
+    }
+
+    void RemovePage(void (*a_draw)(void*)) {
+        std::scoped_lock lock{ g_pagesLock };
+        std::erase_if(g_pages, [a_draw](const Page& a_page) { return a_page.draw == a_draw; });
+    }
+
+    // Four cards and their gaps, the box's padding, room for a scrollbar and
+    // the popup's padding
+    float PanelWidth() {
+        const ImVec2 cardPad = FUCK::GetStyleVarVec(ImGuiStyleVar_FramePadding);
+        const float  cards = 4.0f * (kCardW + 2.0f * cardPad.x) + 3.0f * CardGap();
+        const float  box = cards + 2.0f * CardBoxPad().x;
+        const float  scrollbar = FUCK::GetFrameHeight() * 0.6f;
+        return box + scrollbar + 2.0f * FUCK::GetStyleVarVec(ImGuiStyleVar_WindowPadding).x;
+    }
 }

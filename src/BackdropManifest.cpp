@@ -1,9 +1,5 @@
 #include "BackdropManifest.h"
 
-#include <SimpleIni.h>
-
-#include <string>
-
 namespace {
     float GetF(const CSimpleIniA& a_ini, const char* a_sec, const char* a_key, float a_def) {
         const char* raw = a_ini.GetValue(a_sec, a_key, nullptr);
@@ -77,10 +73,8 @@ namespace MTB {
 
         pack.group = GetS(ini, "Pack", "group");
 
-        // [Background], then [Background1], [Background2], ... - the same
-        // numbered-section walk the pieces use, stopping at the first absent
-        // section. A single-background pack is the plain [Background] and
-        // nothing changed for it.
+        // [Background], then [Background1], [Background2] and so on, to the
+        // first missing one, as the pieces are walked
         const auto parseBackground = [&](const char* a_sec, int a_index) {
             const std::string image = GetS(ini, a_sec, "image");
             const std::string dome = GetS(ini, a_sec, "dome");
@@ -102,9 +96,8 @@ namespace MTB {
             if (!image.empty()) {
                 bg.image = image;
                 bg.faceCamera = GetB(ini, a_sec, "faceCamera", true);
-                // A wrong-format path fails INVISIBLY at load - the engine
-                // substitutes a live placeholder texture, not a null - so
-                // the parse is the one place the mistake can be named.
+                // Named here, as a wrong format fails silently at load, where
+                // the engine shows a placeholder rather than failing
                 if (!EndsWithCi(image, ".dds")) {
                     pack.warnings.push_back(std::string{ "[" } + a_sec +
                                             "] image does not end in .dds; the "

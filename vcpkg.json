@@ -1,22 +1,17 @@
 {
     "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
     "name": "menu-studio",
-    "version-string": "1.2.0",
     "builtin-baseline": "fab1c6dc7a944372a90a1e19ab5e8e32cd658fc2",
     "dependencies": [
         "directxtk",
         "fmt",
         "imgui",
         "rapidcsv",
-        "safetyhook",
         "simpleini",
         "spdlog",
         "xbyak"
     ],
     "overrides": [
-        { "name": "safetyhook", "version": "0.7.0" },
-        { "name": "zydis", "version": "4.1.1" },
-        { "name": "zycore", "version": "1.5.2" },
         { "name": "imgui", "version": "1.92.8" }
     ]
 }

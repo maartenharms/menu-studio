@@ -2,8 +2,6 @@
 
 #include "PCH.h"
 
-#include <Windows.h>
-
 namespace MTB::CsCubemapBridge {
 
     namespace {
@@ -21,8 +19,7 @@ namespace MTB::CsCubemapBridge {
         bool            g_pushed = false;
         bool            g_fogFloored = false;
 
-        // Resolved once: CS loads before us or not at all this session, and a
-        // handle lookup per Apply would re-log the same answer.
+        // Once, as CS loads before us or not at all
         bool Resolve() {
             static const bool ok = [] {
                 const HMODULE cs = ::GetModuleHandleW(L"CommunityShaders.dll");

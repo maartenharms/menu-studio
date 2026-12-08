@@ -1,16 +1,8 @@
 #pragma once
 
-#include <string>
-#include <string_view>
-
-// The one spelling rule for a pack's image= path. The engine's texture loader
-// is handed a fully rooted "Data\Textures\..." string (the same prefix the
-// engine itself puts on the stack buffer it gives BSShaderTextureSet); a pack
-// author writes whatever felt natural - either slash, any case, with or
-// without a leading "textures\" segment. Normalising in exactly one place
-// keeps a second caller from drifting on the prefix, and the double-prefix
-// mistake is a known defect in the wild (FR rooted an already-rooted override
-// path once and every eye went purple).
+// How a pack's image path is spelt for the loader: "Data\Textures\...", from
+// either slash, any case, with or without "textures\", in one place so no
+// caller roots a rooted path
 namespace MTB::BackdropImagePolicy {
 
     namespace detail {
@@ -30,9 +22,7 @@ namespace MTB::BackdropImagePolicy {
         }
     }  // namespace detail
 
-    // "" stays "" (no image); anything else comes back rooted with single
-    // backslashes. The author's own casing is kept after the root - the
-    // engine's path handling is case-blind, so there is nothing to fix.
+    // Empty stays empty. The author's casing stays, as the engine ignores case.
     [[nodiscard]] inline std::string Rooted(std::string_view a_manifestPath) {
         if (a_manifestPath.empty()) {
             return {};
@@ -55,9 +45,8 @@ namespace MTB::BackdropImagePolicy {
         return "Data\\Textures\\" + path;
     }
 
-    // The cubemap sibling of a rooted image path: "...\x.dds" -> "...\x_cube.dds".
-    // The pack pipeline bakes it next to the image; reflections use it through
-    // the CS override. A path without a .dds suffix has no sibling (empty).
+    // "x.dds" to "x_cube.dds", which the pack tools bake for reflections.
+    // Empty without .dds.
     [[nodiscard]] inline std::string CubeSibling(std::string_view a_rootedImage) {
         constexpr std::string_view ext = ".dds";
         if (a_rootedImage.size() <= ext.size() ||
@@ -69,8 +58,7 @@ namespace MTB::BackdropImagePolicy {
         return cube;
     }
 
-    // The card thumbnail sibling: "...\x.dds" -> "...\x_thumb.png". FUCK's
-    // image loader reads PNG, not DDS, so the pack pipeline bakes one.
+    // "x.dds" to "x_thumb.png", the card picture, as FUCK reads PNG, not DDS
     [[nodiscard]] inline std::string ThumbSibling(std::string_view a_rootedImage) {
         constexpr std::string_view ext = ".dds";
         if (a_rootedImage.size() <= ext.size() ||

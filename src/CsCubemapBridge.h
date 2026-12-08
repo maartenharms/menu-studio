@@ -1,36 +1,23 @@
 #pragma once
 
-#include <string>
-
-// The one door to Community Shaders' cubemap override (CSDC_* exports on
-// CommunityShaders.dll, resolved at runtime - no headers shared, no link
-// dependency). While an image backdrop is up, reflections on armor come from
-// CS's screen-space capture, which cannot see the image sphere; handing CS
-// the pack's pre-baked cubemap makes reflections agree with the backdrop.
-//
-// A plain CS build (or none) simply lacks the exports: Available() is false,
-// every call degrades to a no-op, and the backdrop works as before. The
-// cubemap must be a LOOSE file - CS reads it from disk, archives are not
-// searched.
+// Community Shaders' cubemap override, found by export name at runtime. CS's
+// screen capture can't see the image sphere, so armour would reflect the
+// world; the pack's baked cubemap makes it reflect the image. A CS build
+// without the exports makes every call do nothing. The cubemap has to be a
+// loose file, as CS reads it from disk.
 namespace MTB::CsCubemapBridge {
 
-    // Whether the patched CS build is present (logs the answer once).
+    // Whether CS has the override, logged once
     [[nodiscard]] bool Available();
 
-    // Points reflections at a cubemap DDS ("Data\Textures\..." spelling).
-    // True when CS accepted the request.
+    // Reflections from a cubemap ("Data\Textures\..."). True when CS took it.
     bool Push(const std::string& a_rootedCubeDds);
 
-    // Returns reflections to CS's live capture. Safe to call when nothing
-    // was pushed.
+    // Reflections back to CS's capture. Safe with nothing pushed.
     void Clear();
 
-    // Excludes the studio range from CS's exponential height fog while an
-    // image backdrop is up (field 2026-08-20: the fog integral over the
-    // sphere's ~800 units read as a grey veil - "washed out" - and no
-    // brightness can cancel an inscatter veil). 0 in CS terms restores
-    // normal fog; ClearFogFloor sends that. Degrades to a no-op on a stock
-    // CS build, like everything else here.
+    // Lifts CS's height fog clear of the studio while an image is up, as over
+    // the sphere's radius it reads as a grey veil. ClearFogFloor puts it back.
     bool SetFogFloor(float a_units);
     void ClearFogFloor();
 

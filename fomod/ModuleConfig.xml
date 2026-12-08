@@ -3,43 +3,19 @@
 	<moduleName>Menu Studio</moduleName>
 	<moduleImage path="Images\menustudio.png"/>
 
-	<!-- One universal DLL (SE 1.5.97 and AE 1.6.1130+), so there is no SE/AE
-	     file choice and never will be.
+	<!-- One universal DLL (SE 1.5.97 and AE), so no SE/AE choice.
 
-	     ⚠⚠ EVERY CHOICE BELOW IS STARTING SETTINGS AND NOTHING ELSE. The
-	     installer picks which MenuStudio.ini is written and changes nothing
-	     about which files land. Every key it sets stays changeable in game
-	     from the panel or the INI a second later. An install choice that
-	     gated a file would quietly own something the panel appears to own,
-	     which is the trap the sibling repo's FOMOD documents at length.
+	     Both questions only pick starting settings: the pair installs one small
+	     settings.ini into FLICK's folder for the plugin, which FLICK reads as the
+	     shipped defaults. The player's own changes go to settings_user.ini beside
+	     it, so the panel owns everything and Reset goes back to these answers.
 
-	     TWO questions, the scene and the background, so twenty starting INIs
-	     and one conditionalFileInstalls block at the bottom to choose between
-	     them. Neither page installs a file of its own; see the note above that
-	     block for why that is not tidiness.
-
-	     ⚠⚠ THE BACKGROUND PAGE WAS REMOVED ON 2026-08-27 AND IS BACK (user
-	     2026-08-28). It went on the argument that a page which only writes a
-	     setting the panel owns makes a permanent-looking decision out of a tick.
-	     That argument was right about the item-preview page, which is still gone,
-	     and wrong about this one. The five backgrounds are the mod's whole
-	     subject, they now have a picture each, and a catalogue a player can look
-	     at is worth more than the tick it saves them. The floating item preview
-	     stays out: it had nothing to show and no answer worth asking for.
-
-	     ⚠ THE DEFAULT IS blank, AND THE CODE ONLY STARTED HONOURING THAT ON
-	     2026-08-28. An empty sBackground matched no preset, so Settings::Load
-	     fell through to constellation and every install so far has come up under
-	     the star dome. See the note above the empty check in Settings.cpp.
-
-	     Game files ONLY in requiredInstallFiles: LICENSE and the short
-	     README ship at the archive root and are NOT installed to Data,
-	     because flat docs at the Data root collide across mods and show as
-	     overwrite conflicts in MO2. -->
+	     Docs ship at the archive root, not into Data, so they can't collide. -->
 	<requiredInstallFiles>
 		<folder source="core\SKSE" destination="SKSE" priority="0"/>
 		<folder source="core\meshes" destination="meshes" priority="0"/>
 		<folder source="core\textures" destination="textures" priority="0"/>
+		<folder source="core\Interface" destination="Interface" priority="0"/>
 	</requiredInstallFiles>
 
 	<installSteps order="Explicit">
@@ -63,7 +39,7 @@ This is what the mod was built to do.</description>
 						<plugin name="The dressing room">
 							<description>The void with a stage in it: a floor, a dome, set pieces and a colour over the whole thing.
 
-Pick this if you would rather your character had somewhere to stand. You can build your own backdrop; there is an example to copy in SKSE\Plugins\MenuStudio\Backdrops.</description>
+Pick this if you would rather your character had somewhere to stand. You can add your own backdrop packs; the mod page shows how.</description>
 							<image path="Images\scene-dressing-room.png"/>
 							<files/>
 							<conditionFlags>
@@ -105,10 +81,8 @@ The lightest of the four, because nothing is hidden and nothing is built.</descr
 		</installStep>
 
 		<installStep name="The background behind your character">
-			<!-- ⚠ THE PICKER IN THE PANEL IS STILL THE LAST WORD, and it lists more
-			     than these five: any backdrop pack under
-			     SKSE\Plugins\MenuStudio\Backdrops shows up there too. This page
-			     picks a starting value out of the five that ship. -->
+			<!-- A starting value out of the five that ship. The panel's picker also
+			     lists any backdrop pack under FUCKs\Menu Studio\backdrops. -->
 			<optionalFileGroups order="Explicit">
 				<group name="What's behind your character (a setting, change it any time)" type="SelectExactlyOne">
 					<plugins order="Explicit">
@@ -163,7 +137,7 @@ Needs Dawnguard. Without it the dome does not load and you get the plain void.</
 						<plugin name="My own picture">
 							<description>Your picture wrapped all the way around instead of a dome. A nebula ships as the example.
 
-Drop any 2:1 image over textures\mtb\voidshell_g.dds to use your own. Lock background angle in the panel keeps it framed the same way every time.</description>
+Drop any 2:1 image over textures\mtb\voidshell_g.dds to use your own. Background angle, under the Scene tab's Advanced settings, turns it to frame.</description>
 							<image path="Images\dome-custom.png"/>
 							<files/>
 							<conditionFlags>
@@ -179,9 +153,8 @@ Drop any 2:1 image over textures\mtb\voidshell_g.dds to use your own. Lock backg
 		</installStep>
 
 		<installStep name="Before you play">
-			<!-- ⚠ ONE PICTURE ACROSS ALL FOUR, ON PURPOSE. None of them is a choice:
-			     the step sets no flag and installs no file, so a reader has nothing to
-			     tell apart and four near-identical frames would only ask them to try. -->
+			<!-- One picture for all four, as none is a choice: the step sets no flag
+			     and installs no file. -->
 			<optionalFileGroups order="Explicit">
 				<group name="What Menu Studio needs, and what goes well with it" type="SelectAny">
 					<plugins order="Explicit">
@@ -197,10 +170,10 @@ https://www.nexusmods.com/skyrimspecialedition/mods/185362</description>
 								<type name="Optional"/>
 							</typeDescriptor>
 						</plugin>
-						<plugin name="You need a show-player-in-menus mod">
-							<description>Menu Studio frames your character in menus, so something has to put your character on screen in the first place. Show Player In Menus or Show Player In Inventory both do it.
+						<plugin name="You need Show Player In Inventory">
+							<description>Menu Studio frames your character in menus, so something has to put your character on screen in the first place. Menu Studio works with Show Player In Inventory, which runs on FLICK. Use the latest of both.
 
-Without one of those you get the staging and the pause, and nothing to look at.
+Without it there is nothing to dress.
 
 A physics mod is recommended alongside it, Faster HDT-SMP or CBPC, so hair and cloth keep moving while the menu is paused. Without one, everything simply hangs still, which still works and looks less alive.</description>
 							<image path="Images\before-you-play.png"/>
@@ -210,11 +183,11 @@ A physics mod is recommended alongside it, Faster HDT-SMP or CBPC, so hair and c
 							</typeDescriptor>
 						</plugin>
 						<plugin name="An interface mod I recommend">
-							<description>Menu Studio puts your character on the right of the screen, which is where the vanilla inventory already puts the item card and the floating preview.
+							<description>Show Player In Inventory puts your character on the right of the screen, which is where the vanilla inventory puts the item card and the floating preview.
 
 A Vel'dun-style interface layout moves both well clear of them. Not required, not a dependency.
 
-If you would rather not add an interface mod, the panel can hide the floating preview instead.</description>
+If you would rather not add an interface mod, Show Player In Inventory can move or hide both.</description>
 							<image path="Images\before-you-play.png"/>
 							<files/>
 							<typeDescriptor>
@@ -237,18 +210,8 @@ These pages set two starting values and nothing else. Nothing was added or left 
 		</installStep>
 	</installSteps>
 
-	<!-- ⚠⚠ NEITHER PAGE INSTALLS A FILE, because both answers are lines in
-	     MenuStudio.ini and the DLL writes that file too. As a folder install
-	     either one would race the plugin's own copy. tools/make_fomod.sh generates
-	     one INI per combination and exactly one is picked here.
-
-	     ⚠⚠ THE TWO AXES ARE INDEPENDENT, so the INI is chosen by the PAIR of
-	     answers rather than by either one alone. Four scenes times five
-	     backgrounds is twenty, and all twenty are below: a missing pair would
-	     install no INI at all, which is survivable because the plugin writes its
-	     own on first run, and would silently ignore the player's answers, which is
-	     not. The block is GENERATED from the two lists, because a hand-typed
-	     twentieth pattern is where "all of them are covered" stops being true. -->
+	<!-- One settings.ini per pair of answers, generated by tools/make_fomod.sh,
+	     which also checks every pair below has its file. -->
 	<conditionalFileInstalls>
 		<patterns>
 			<pattern>
@@ -257,7 +220,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="blank"/>
 				</dependencies>
 				<files>
-					<file source="settings\void-blank\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\void-blank\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -266,7 +229,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="constellation"/>
 				</dependencies>
 				<files>
-					<file source="settings\void-constellation\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\void-constellation\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -275,7 +238,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="vampire"/>
 				</dependencies>
 				<files>
-					<file source="settings\void-vampire\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\void-vampire\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -284,7 +247,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="aurora"/>
 				</dependencies>
 				<files>
-					<file source="settings\void-aurora\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\void-aurora\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -293,7 +256,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="custom"/>
 				</dependencies>
 				<files>
-					<file source="settings\void-custom\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\void-custom\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -302,7 +265,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="blank"/>
 				</dependencies>
 				<files>
-					<file source="settings\stage-blank\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\stage-blank\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -311,7 +274,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="constellation"/>
 				</dependencies>
 				<files>
-					<file source="settings\stage-constellation\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\stage-constellation\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -320,7 +283,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="vampire"/>
 				</dependencies>
 				<files>
-					<file source="settings\stage-vampire\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\stage-vampire\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -329,7 +292,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="aurora"/>
 				</dependencies>
 				<files>
-					<file source="settings\stage-aurora\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\stage-aurora\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -338,7 +301,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="custom"/>
 				</dependencies>
 				<files>
-					<file source="settings\stage-custom\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\stage-custom\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -347,7 +310,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="blank"/>
 				</dependencies>
 				<files>
-					<file source="settings\solo-blank\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\solo-blank\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -356,7 +319,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="constellation"/>
 				</dependencies>
 				<files>
-					<file source="settings\solo-constellation\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\solo-constellation\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -365,7 +328,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="vampire"/>
 				</dependencies>
 				<files>
-					<file source="settings\solo-vampire\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\solo-vampire\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -374,7 +337,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="aurora"/>
 				</dependencies>
 				<files>
-					<file source="settings\solo-aurora\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\solo-aurora\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -383,7 +346,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="custom"/>
 				</dependencies>
 				<files>
-					<file source="settings\solo-custom\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\solo-custom\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -392,7 +355,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="blank"/>
 				</dependencies>
 				<files>
-					<file source="settings\off-blank\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\off-blank\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -401,7 +364,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="constellation"/>
 				</dependencies>
 				<files>
-					<file source="settings\off-constellation\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\off-constellation\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -410,7 +373,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="vampire"/>
 				</dependencies>
 				<files>
-					<file source="settings\off-vampire\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\off-vampire\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -419,7 +382,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="aurora"/>
 				</dependencies>
 				<files>
-					<file source="settings\off-aurora\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\off-aurora\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 			<pattern>
@@ -428,7 +391,7 @@ These pages set two starting values and nothing else. Nothing was added or left 
 					<flagDependency flag="background" value="custom"/>
 				</dependencies>
 				<files>
-					<file source="settings\off-custom\MenuStudio.ini" destination="SKSE\Plugins\MenuStudio.ini" priority="1"/>
+					<file source="settings\off-custom\settings.ini" destination="FUCKs\Menu Studio\settings.ini" priority="1"/>
 				</files>
 			</pattern>
 		</patterns>

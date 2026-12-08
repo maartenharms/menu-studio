@@ -34,7 +34,7 @@ ROOT = os.path.dirname(TOOLS)
 INSTANCE = r"C:\Games\Nolvus\Instances\Nolvus Awakening"
 SOURCE = os.path.join(INSTANCE, "MODS", "mods", "Menu Studio")
 
-PACK_DIR = os.path.join("SKSE", "Plugins", "MenuStudio", "Backdrops")
+PACK_DIR = os.path.join("FUCKs", "Menu Studio", "backdrops")
 NEVER = {"harvested_skies.ini"}
 
 

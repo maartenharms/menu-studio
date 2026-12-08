@@ -4,17 +4,11 @@ install/
 out/
 compile_commands.json
 tools/build.log
-tools/aebuild.log
 release/
 __pycache__/
 
 # Internal development notes; kept local, not published to the public repo.
 docs/
 
-
 # session worktrees (match Fitting Room; keeps worktree contents out of git status)
 .claude/
-
-# MSVC object files from hand-compiling a single test
-*.obj
-tools/build_diag.log

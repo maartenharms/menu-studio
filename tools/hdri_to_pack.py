@@ -12,7 +12,7 @@ BC + mips AVs the d3d11 draw), and write the pack manifest next to it.
 
 Output layout (a ready mod folder, point --out at a test mod or merge it):
     <out>/textures/mtb/backdrops/<id>.dds
-    <out>/SKSE/Plugins/MenuStudio/Backdrops/<id>.ini
+    <out>/FUCKs/Menu Studio/backdrops/<id>.ini
 
 Usage:
     python tools/hdri_to_pack.py sky.hdr --name "Autumn Field" --out dist
@@ -434,8 +434,7 @@ def write_pack(args, pid, name, author, mapped, linear, cc):
         cube_path = dds_path[:-4] + "_cube.dds"
         write_cube_dds(cube_path, equirect_to_cube(linear, args.ev, cc))
 
-    ini_path = os.path.join(args.out, "SKSE", "Plugins", "MenuStudio",
-                            "Backdrops", pid + ".ini")
+    ini_path = os.path.join(args.out, "FUCKs", "Menu Studio", "backdrops", pid + ".ini")
     os.makedirs(os.path.dirname(ini_path), exist_ok=True)
     lines = ["[Pack]", "name=" + name]
     if author:

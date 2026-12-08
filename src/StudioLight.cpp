@@ -19,24 +19,19 @@ namespace {
         MTB::Offsets::SkyForceInteriorRefresh
     };
 
-    // The renderer never reads INTERIOR_DATA directly: the Sky ingests it
-    // (blended with the lighting template) on cell ATTACH and caches the
-    // result - form edits alone change nothing on screen (field evidence:
-    // barebones sessions 0355/0407/0422). This drives the engine's own
-    // forced re-ingest so edits (and restores) take effect immediately.
+    // The sky reads INTERIOR_DATA, blended with the lighting template, when a
+    // cell attaches and caches it, so writes show nothing until this forces
+    // the engine's own re-ingest
     void ReingestCellLighting() {
         auto* sky = RE::Sky::GetSingleton();
         if (!sky) {
             return;
         }
         const auto skyAddr = reinterpret_cast<std::uintptr_t>(sky);
-        // Refresh throttle timer at Sky+0x1D4: the wrapper only fires once
-        // the accumulated interval passes - max it for a deterministic run.
+        // Sky+0x1D4 is the refresh's throttle timer, maxed so it runs now
         *reinterpret_cast<float*>(skyAddr + 0x1D4) = 1.0e9f;
-        // Second gate: the wrapper silently does NOTHING while
-        // TESWaterSystem+0xB8 is nonzero (round-5 field sessions showed all
-        // our calls "succeeding" with zero visual effect). Clear it around
-        // the call and restore.
+        // And it does nothing while TESWaterSystem+0xB8 is set, so that's
+        // cleared around the call
         REL::Relocation<RE::TESWaterSystem**> waterSingleton{
             MTB::Offsets::TESWaterSystemSingleton
         };
@@ -45,28 +40,18 @@ namespace {
         if (water && gate) {
             water[0xB8] = 0;
         }
-        // Ingest proof: one of the Sky's cell-fed color slots, before/after.
-        const auto* slot = reinterpret_cast<const float*>(skyAddr + 0xB4);
-        const float b0 = slot[0], b1 = slot[1], b2 = slot[2];
         g_skyForceInteriorRefresh(sky, 0.0f);
-        spdlog::debug(
-            "studio light: sky re-ingest forced (gate byte {}, slotB4 "
-            "({:.3f},{:.3f},{:.3f}) -> ({:.3f},{:.3f},{:.3f})).",
-            gate, b0, b1, b2, slot[0], slot[1], slot[2]);
         if (water && gate) {
             water[0xB8] = gate;
         }
     }
-}
 
-namespace {
-    // Values from the effective look: manual preset + overrides, or the
-    // auto time-of-day/season pick (Settings::CurrentLook decides).
+    // The look in effect, chosen or the clock's (Settings::CurrentLook)
     void WriteLook(RE::INTERIOR_DATA* a_lighting) {
         const auto& cfg = MTB::Settings::GetSingleton();
         const auto look = cfg.CurrentLook();
         a_lighting->ambient = look.ambient;
-        a_lighting->directional = look.directional;  // rotation fields kept as-is
+        a_lighting->directional = look.directional;  // its rotation stays
         a_lighting->fogColorNear = look.fog;
         a_lighting->fogColorFar = look.fog;
         a_lighting->fogNear = cfg.lightFogNear;
@@ -81,56 +66,20 @@ namespace {
         dalc.directional.z.max = look.fill;
         dalc.directional.z.min = look.fill;
     }
-}
 
-namespace {
-    // ------------------------------------------------------------------
-    // r46 EXTERIOR SUN PARK (user, field: "the sun outside lights our
-    // character"; interiors reported fine).
-    //
-    // ⚠⚠ NOTHING IN THIS FILE OR IN DECLUTTER HAS EVER REACHED OUTDOOR
-    // LIGHTING, and both of them say so out loud. Apply below needs
-    // INTERIOR_DATA, which an exterior does not have, so it has always
-    // returned before the override; Declutter's r33 cut walks the CELL's
-    // scene graph and self-culls every NiLight in it, and the sun is not in
-    // that graph - it hangs off the Sky. F-18 shipped with the gap written
-    // into its own entry, "exteriors, sun untouched". So an outdoor void has
-    // always been a hidden world lit by a sun the player cannot see, which is
-    // exactly what the field reported.
-    //
-    // Two live writes, both saved whole and both restored:
-    //
-    //  - THE SKY'S TWO DIRECTIONAL LIGHTS, zeroed and self-culled. The colour
-    //    write alone would be the obvious fix and it is not enough on its own:
-    //    r8's physics, proven both directions by the studio rig, is that light
-    //    gathering skips a light whose OWN node is culled, so the cull is what
-    //    guarantees nothing downstream re-reads it. The colour write is what
-    //    reaches anything that reads the light without asking about the cull.
-    //    Neither needs a re-ingest - the gather reads the NiLight per frame.
-    //
-    //  - BSSHADERMANAGER'S DIRECTIONAL AMBIENT, which is the sky's fill on
-    //    every surface in frame and the reason a character reads as "outdoors"
-    //    even with the key light gone. ⚠ ZEROED WHOLE rather than written to
-    //    the studio fill the interior branch uses: the live value is a 3x3 plus
-    //    a translate, and which slot carries which axis is NOT measured yet, so
-    //    writing a colour into it would be a guess. Zero needs no layout at all
-    //    and the whole-struct save restores exactly. The park edge logs the
-    //    daylight values it found, so the next round can write a real fill from
-    //    a measurement instead of guessing too. Until then the three-point rig
-    //    owns the fill out here, which is what fRigBrightness is for.
-    //
-    // The whole thing is state-based rather than an edge: ParkSun saves on its
-    // first call and re-writes on every later one, so the armed tick can call
-    // this as a re-assert against Sky::Update repainting both of these in the
-    // unpaused switch and exit windows.
-    // ------------------------------------------------------------------
+    // The sun park. Without it an outdoor void is lit by a sun no one can see.
+    //  - The sky's two directional lights are zeroed and culled. The gather
+    //    skips a light whose own node is culled; the zeroes reach anything
+    //    that reads it without asking. Read each frame, so no re-ingest.
+    //  - BSShaderManager's directional ambient, the sky's fill on everything,
+    //    is zeroed whole, as which slot is which axis isn't known, so a studio
+    //    fill would be a guess. The rig fills out there instead.
+    // Saved on the first call and rewritten on every later one, so the tick
+    // can re-assert it.
     struct SavedLight {
-        // ⚠ THE LIGHT WE TOOK, HELD, and released back through. Re-reading the
-        // scene node at release time would look equivalent and is not: a
-        // quickload or a cell change inside an open menu can put a different
-        // BSLight in that slot, and the restore would then paint one cell's
-        // saved daylight onto another cell's sun. A held NiPointer also keeps
-        // the object alive long enough to be given its values back.
+        // The light we took, held, as a load or cell change in an open menu can
+        // put another in the scene node's slot, and reading it again at release
+        // would give one cell's daylight to another's sun
         RE::NiPointer<RE::NiLight> node{};
         RE::NiColor                diffuse{};
         RE::NiColor                ambient{};
@@ -182,13 +131,9 @@ namespace {
         a_saved.node.reset();
     }
 
-    // BSShaderManager's own global. The CommonLib this project pins has no
-    // header for it at all, so the two things needed out of it are read by
-    // offset - the same way this file already reaches Sky+0x1D4 and
-    // TESWaterSystem+0xB8 above. Offsets.h carries the layout and why both
-    // offsets are SE/AE-identical; VersionCheck carries the id as kData, so a
-    // build where it is wrong declines to load rather than writing over a
-    // stranger.
+    // BSShaderManager's state global, which CommonLib has no header for, so its
+    // two fields are read by offset. Offsets.h has the layout, and VersionCheck
+    // refuses to load where the id is wrong.
     REL::Relocation<std::uintptr_t> g_shaderState{ MTB::Offsets::ShaderManagerState };
 
     RE::ShadowSceneNode* WorldShadowScene() {
@@ -205,16 +150,9 @@ namespace {
         return a_light ? a_light->light.get() : nullptr;
     }
 
-    // ⚠ THE SUN COMES FROM THE SHADOW SCENE NODE, NOT FROM Sky::sun. In
-    // vanilla the two are the same object, and the scene node is still the
-    // right side to write for two reasons. It is by construction the light the
-    // gather reads, so there is no question of writing a staging copy nothing
-    // consumes. And BSLight::light is a NiPointer<NiLight> the pinned
-    // CommonLib actually defines, where Sky::sun->light is a
-    // NiPointer<NiDirectionalLight> it only forward-declares. The park edge
-    // logs whether Sky agrees, so a lighting overhaul that registers a sun of
-    // its own surfaces as a disagreement instead of as a fix that silently
-    // does nothing.
+    // The sun from the shadow scene node rather than Sky::sun: the same object
+    // in vanilla, but this one is by definition what the gather reads, and
+    // CommonLib defines its light where Sky::sun's is only declared
     void ParkSun() {
         if (!g_sunPark.parked) {
             auto* ssn = WorldShadowScene();
@@ -227,40 +165,10 @@ namespace {
             g_sunPark.ambient = *DirectionalAmbient();
             g_sunPark.haveAmbient = true;
             g_sunPark.parked = true;
-
-            const auto* sunLight = g_sunPark.sun.node.get();
-            const auto* cloudLight = g_sunPark.cloud.node.get();
-            auto* sky = RE::Sky::GetSingleton();
-            auto* sun = sky ? sky->sun : nullptr;
-            const void* skySun =
-                sun ? static_cast<const void*>(sun->light.get()) : nullptr;
-            const auto& amb = g_sunPark.ambient.rotate;
-            spdlog::debug(
-                "studio light: exterior sun parked. scene sun {} (diffuse "
-                "{:.3f},{:.3f},{:.3f} fade {:.2f}), scene cloud light {} (diffuse "
-                "{:.3f},{:.3f},{:.3f}), sky's own sun {} ({}). Directional ambient "
-                "was rows ({:.3f},{:.3f},{:.3f}) ({:.3f},{:.3f},{:.3f}) "
-                "({:.3f},{:.3f},{:.3f}) translate ({:.3f},{:.3f},{:.3f}).",
-                static_cast<const void*>(sunLight), g_sunPark.sun.diffuse.red,
-                g_sunPark.sun.diffuse.green, g_sunPark.sun.diffuse.blue,
-                g_sunPark.sun.fade, static_cast<const void*>(cloudLight),
-                g_sunPark.cloud.diffuse.red, g_sunPark.cloud.diffuse.green,
-                g_sunPark.cloud.diffuse.blue, skySun,
-                skySun == static_cast<const void*>(sunLight) ? "the same light"
-                                                             : "A DIFFERENT LIGHT",
-                amb.entry[0][0], amb.entry[0][1], amb.entry[0][2], amb.entry[1][0],
-                amb.entry[1][1], amb.entry[1][2], amb.entry[2][0], amb.entry[2][1],
-                amb.entry[2][2], g_sunPark.ambient.translate.x,
-                g_sunPark.ambient.translate.y, g_sunPark.ambient.translate.z);
         }
 
-        // Every call, not just the first: this is the re-assert.
-        //
-        // ⚠ IT RE-ZEROES THE LIGHTS WE SAVED, NOT WHATEVER THE SCENE NODE HOLDS
-        // NOW, so park and release stay symmetric: nothing is ever taken down
-        // that we do not also hold the values for. If a load or a cell change
-        // swaps the scene node's sun mid-menu, the new one simply keeps its
-        // daylight, which is the direction this whole module has to fail in.
+        // Every call, on the lights we saved rather than whatever's in the slot
+        // now, so a sun swapped in mid-menu keeps its daylight, the safe way to fail
         ZeroLight(g_sunPark.sun.node.get());
         ZeroLight(g_sunPark.cloud.node.get());
         auto* ambient = DirectionalAmbient();
@@ -283,7 +191,6 @@ namespace {
             g_sunPark.haveAmbient = false;
         }
         g_sunPark.parked = false;
-        spdlog::debug("studio light: exterior sun released (daylight restored).");
     }
 }
 
@@ -295,8 +202,7 @@ namespace MTB::StudioLight {
         const auto action = SunParkPolicy::Decide({
             .enabled = cfg.cutSunLight,
             .worldHidden = cfg.IsVoidFamily(),
-            // No cell resolves to "not an exterior", which releases. Every
-            // unknown here has to fail towards giving the daylight back.
+            // No cell releases, as every unknown gives the daylight back
             .exterior = cell != nullptr && !cell->IsInteriorCell(),
         });
         if (action == SunParkPolicy::Action::kRelease) {
@@ -308,70 +214,42 @@ namespace MTB::StudioLight {
 
     void Apply() {
         const auto& cfg = Settings::GetSingleton();
-        // ⚠ BEFORE EVERY EARLY-OUT BELOW, AND THAT IS THE POINT. The sun park
-        // is gated like bCutCellLights (its own toggle, void family only) and
-        // not like the cell override, so bStandardizeLighting must not decide
-        // it either way. Apply is called unconditionally on the arm edge, which
-        // makes the top of it the one place the sun is guaranteed to be asked
-        // about on every open.
+        // First, as the sun has its own setting and bStandardizeLighting
+        // mustn't decide it
         SyncExteriorSun();
         if (!cfg.standardizeLighting) {
             return;
         }
-        // Void (2) and dressing room (3) only: Off / Scene view keep the cell's
-        // own look - standardized studio light there reads as a bug. (The colour
-        // filter is a separate, view-independent post-process, not this.)
-        // F-24: bStudioLightWithoutSpace opts a visible room in. Kept a
-        // SEPARATE toggle from the rig deliberately - the rig only adds lights
-        // to the character, but everything below rewrites the CELL (ambient,
-        // fog, imagespace), so with the world still on screen it restyles the
-        // whole room rather than just the person standing in it.
+        // Off and Scene view keep the cell's look unless bStudioLightWithoutSpace,
+        // apart from the rig, as this restyles the whole room
         if (!cfg.CellLightAllowed()) {
-            spdlog::debug("studio light: skipped, space mode {} keeps the cell's own look.",
-                          cfg.declutterMode);
             return;
         }
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* cell = player ? player->GetParentCell() : nullptr;
-        // r44 REWRITE of the F-7 park. The r42 discovery: Sky::mode is
-        // consumed by Sky::Update, which never runs in a paused menu - the
-        // park was RENDER-INERT in every armed menu ever; the sky's
-        // disappearance is owned by the void engine's 'Sky'/'Weather'
-        // branch culls now. What the mode VALUE still drives is the
-        // interior FOG-INGEST chain (r26, slotB4-proven: kInterior keeps
-        // INTERIOR_DATA fog alive, kNone kills it) - so INTERIORS still
-        // park to kInterior for the fog, and EXTERIORS never touch the
-        // mode again: nothing to park means the r40 weather-audio stop
-        // latch is structurally impossible outdoors.
+        // Indoors the sky's mode goes to kInterior, which keeps INTERIOR_DATA's
+        // fog in the ingest (kNone drops it). It does nothing else in a paused
+        // menu, as Sky::Update reads it, and the sky itself is culled.
         if (!g_skyParked && cell && cell->IsInteriorCell()) {
             if (auto* sky = RE::Sky::GetSingleton()) {
                 g_savedSkyMode = sky->mode.get();
                 sky->mode = RE::Sky::Mode::kInterior;
                 g_skyParked = true;
-                spdlog::debug("studio light: sky mode parked to kInterior for "
-                              "fog ingest (was mode {}).",
-                              static_cast<int>(g_savedSkyMode));
             }
         }
         if (g_cellID != 0) {
-            return;  // interior override already applied this arm
+            return;  // already applied this arm
         }
         auto* lighting = cell && cell->IsInteriorCell() ? cell->GetLighting() : nullptr;
         if (!lighting) {
-            // Exteriors have no INTERIOR_DATA to standardize - the parked
-            // sky + the dome carry the look out there.
             return;
         }
 
         g_saved = *lighting;
         g_cellID = cell->GetFormID();
 
-        // Cells can INHERIT channels from their lighting template (LTMP) -
-        // the renderer then ignores the per-cell values entirely for those
-        // channels. Field case: barebones 'Editor Smoke Test Cell' inherits
-        // fog/ambient, so the spike's override never showed there (green
-        // template murk instead of the void). Clear the inherit bits for
-        // exactly the channels we set; the whole-struct save restores them.
+        // A channel inherited from the lighting template ignores the cell's
+        // value, so those bits come off for what we write. The save restores them.
         using Inherit = RE::INTERIOR_DATA::Inherit;
         lighting->lightingTemplateInheritanceFlags.reset(
             Inherit::kAmbientColor, Inherit::kDirectionalColor, Inherit::kFogColor,
@@ -379,87 +257,31 @@ namespace MTB::StudioLight {
 
         WriteLook(lighting);
 
-        if (cfg.matchTimeAndSeason) {
-            spdlog::debug("studio light: applied time-and-season look ({}) to cell {:08X} ('{}').",
-                          cfg.DescribeTimeAndSeason(), g_cellID, cell->GetName());
-        } else {
-            spdlog::debug("studio light: applied '{}' to cell {:08X} ('{}').",
-                          cfg.lightPreset, g_cellID, cell->GetName());
-        }
-
-        // The cell's IMAGESPACE post-processes the whole frame AFTER the
-        // lighting above: cinematic tint, saturation/contrast, HDR eye
-        // adaptation. On vanilla lighting stacks it dominates the void -
-        // a green-tinted, auto-exposing imagespace crushes any fog color
-        // into the same murk (field case: barebones 'Editor Smoke Test
-        // Cell'). Neutralize it in place while armed; same save/restore
-        // lifecycle as the cell lighting.
+        // The cell's imagespace grades the frame afterwards, and its tint and
+        // auto-exposure crush any fog colour into murk, so it's neutralised
         auto* xImg = cell->extraList.GetByType<RE::ExtraCellImageSpace>();
         if (auto* img = xImg ? xImg->imageSpace : nullptr) {
             g_savedImage = img->data;
             g_imageSpaceID = img->GetFormID();
             auto& d = img->data;
-            spdlog::debug(
-                "studio light: neutralizing imagespace {:08X} (was: tint {:.2f} "
-                "({:.2f},{:.2f},{:.2f}) sat {:.2f} bright {:.2f} contrast {:.2f} "
-                "adaptStrength {:.2f} adaptSpeed {:.2f} white {:.2f}), adaptation "
-                "SPEED frozen at 0 while armed (exposure pinned pre-arm).",
-                g_imageSpaceID, d.tint.amount, d.tint.color.red, d.tint.color.green,
-                d.tint.color.blue, d.cinematic.saturation, d.cinematic.brightness,
-                d.cinematic.contrast, d.hdr.eyeAdaptStrength, d.hdr.eyeAdaptSpeed,
-                d.hdr.white);
             d.tint.amount = 0.0f;
             d.cinematic.saturation = 1.0f;
             d.cinematic.brightness = 1.0f;
             d.cinematic.contrast = 1.0f;
-            // HDR adaptation STRENGTH stays untouched (r27: zeroing it
-            // blew ENB exposure to white). r32 pins the adaptation SPEED
-            // instead: the r31 Dragonsreach log proved everything else
-            // neutral (tint 0, sat/bright/contrast 1, fog ingesting
-            // charcoal, shell up) yet the void whited - that's the
-            // auto-exposure DRIFTING up over the culled-dark studio
-            // (adaptStrength 1.0 there, ENB amplifies). Speed 0 freezes
-            // the running exposure at its pre-arm, world-lit value for
-            // the whole menu; the whole-struct restore lets it resume.
+            // The adaptation's speed to 0, freezing the exposure as it was, as it
+            // drifts up over the dark studio and whites the void. Not its
+            // strength, as zeroing that blew ENB's exposure to white.
             d.hdr.eyeAdaptSpeed = 0.0f;
-        } else {
-            // No XCIM: the engine's default imagespace applies and stays
-            // untouched. If the void still reads tinted in such a cell,
-            // that's the evidence for a manager-level override next round.
-            spdlog::debug("studio light: cell {:08X} has no imagespace of its own, "
-                          "tone left to the engine default.", g_cellID);
-        }
-
-        // r38 Dragonsreach-day-white evidence line (field: "still really
-        // white during the day"): one correlatable row per arm - if the
-        // white tracks the HOUR with identical imagespace/fog/adapt values,
-        // the writer is ENB-side (its own day-interior adaptation/mist,
-        // outside game data) and the next lever is the field A/B with
-        // fVoidBrightnessCap, not another form write.
-        {
-            const auto* cal = RE::Calendar::GetSingleton();
-            const float hour = cal ? cal->GetHour() : -1.0f;
-            spdlog::info("void diag: cell='{}' interior={} hour={:.2f} xcim={} "
-                         "adaptSpeed(was)={:.2f} adaptStrength={:.2f}",
-                         cell->GetName() ? cell->GetName() : "?",
-                         cell->IsInteriorCell() ? 1 : 0, hour,
-                         g_imageSpaceID != 0 ? 1 : 0,
-                         g_imageSpaceID != 0 ? g_savedImage.hdr.eyeAdaptSpeed : -1.0f,
-                         g_imageSpaceID != 0 ? g_savedImage.hdr.eyeAdaptStrength : -1.0f);
         }
 
         ReingestCellLighting();
     }
 
+    // The look written again into the overridden cell. Apply's save still
+    // stands for Restore.
     void LiveRefresh() {
-        // Mid-arm settings change (panel edit / INI reload): rewrite the
-        // preset values into the already-overridden cell and re-ingest.
-        // The saved backup from Apply stays authoritative for Restore.
-        //
-        // ⚠ THE SUN ANSWER COMES FIRST, because the early-out below is an
-        // interior test: g_cellID is only ever set by the cell override, so it
-        // is zero for the whole of every exterior menu and a toggle of
-        // bCutSunLight would never be seen out here.
+        // The sun first, as the cell test below would hide a bCutSunLight
+        // change outdoors
         SyncExteriorSun();
         if (g_cellID == 0) {
             return;
@@ -471,20 +293,12 @@ namespace MTB::StudioLight {
         }
         WriteLook(lighting);
         ReingestCellLighting();
-        spdlog::debug("studio light: live refresh ('{}').",
-                      Settings::GetSingleton().lightPreset);
     }
 
-    // r40 (field: "rain sfx stops when i exit the menu"): the sleek exit
-    // runs UNPAUSED frames between the close and the at-black restore -
-    // Sky::Update ticks there with the parked mode (kNone outdoors),
-    // treats the weather as gone and STOPS the rain loop, which only
-    // re-triggers on a precipitation TRANSITION. Restoring the mode later
-    // brings the visuals back but never the sound. So the sky mode alone
-    // goes back AT THE CLOSE EDGE: visually free (the opaque shell keeps
-    // occluding the sky through hold + dip), and the weather audio never
-    // sees a kNone frame. The full Restore below skips the mode when this
-    // already ran (g_skyParked guard); a menu-switch re-open re-parks.
+    // The sleek exit's unpaused frames run Sky::Update with the parked mode,
+    // which takes the weather as gone and stops a rain loop that only
+    // restarts on a weather change. So the mode goes back at the close, with
+    // the shell still hiding the sky.
     void RestoreSkyModeEarly() {
         if (!g_skyParked) {
             return;
@@ -493,17 +307,12 @@ namespace MTB::StudioLight {
             sky->mode = g_savedSkyMode;
         }
         g_skyParked = false;
-        spdlog::debug("studio light: sky mode restored at close edge "
-                      "(weather/audio keeps running; shell occludes).");
     }
 
     void ReparkSkyMode() {
         if (g_skyParked) {
             return;
         }
-        // r44: interiors only - exteriors never park the mode (the branch
-        // culls own the visuals; the mode value only matters for interior
-        // fog ingest).
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* cell = player ? player->GetParentCell() : nullptr;
         if (!cell || !cell->IsInteriorCell()) {
@@ -513,30 +322,22 @@ namespace MTB::StudioLight {
             g_savedSkyMode = sky->mode.get();
             sky->mode = RE::Sky::Mode::kInterior;
             g_skyParked = true;
-            spdlog::debug("studio light: sky mode re-parked (kInterior).");
         }
     }
 
     void Restore() {
-        // The sun first and unconditionally, because this is the one path that
-        // runs on every exit including ForceReset. A parked sun that outlived
-        // its menu is a black sky, so it must not sit behind any gate that
-        // could have changed while the menu was open.
+        // The sun first and always, as this runs on every exit, ForceReset
+        // included, and a sun left parked is a black sky
         ReleaseSun();
-        // Sky next: it exists in every cell kind (the interior block below
-        // early-outs in exteriors).
         if (g_skyParked) {
             if (auto* sky = RE::Sky::GetSingleton()) {
                 sky->mode = g_savedSkyMode;
             }
             g_skyParked = false;
-            spdlog::debug("studio light: sky renderer restored (mode {}).",
-                          static_cast<int>(g_savedSkyMode));
         }
         if (g_imageSpaceID != 0) {
             if (auto* img = RE::TESForm::LookupByID<RE::TESImageSpace>(g_imageSpaceID)) {
                 img->data = g_savedImage;
-                spdlog::debug("studio light: restored imagespace {:08X}.", g_imageSpaceID);
             }
             g_imageSpaceID = 0;
         }
@@ -546,12 +347,11 @@ namespace MTB::StudioLight {
         if (auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(g_cellID)) {
             if (auto* lighting = cell->GetLighting()) {
                 *lighting = g_saved;
-                spdlog::debug("studio light: restored cell {:08X}.", g_cellID);
             }
         }
         g_cellID = 0;
-        // Push the restored values through the same ingest path - otherwise
-        // the studio values would linger on screen until the next cell load.
+        // Through the ingest too, or the studio's light stays on screen until
+        // the next cell load
         ReingestCellLighting();
     }
 }

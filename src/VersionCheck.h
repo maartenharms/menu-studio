@@ -1,35 +1,20 @@
 #pragma once
 
-// Startup address self-check - the whole diagnosis for a runtime we do not
-// have. See VersionCheck.cpp for why every part of it exists.
+// Checks every engine address at load, see VersionCheck.cpp
 namespace MTB::VersionCheck {
-    // Run once from SKSEPluginLoad, BEFORE any hook installs. Logs one line
-    // per engine address and decides whether the critical set is usable.
+    // Once from SKSEPluginLoad, before any hook. Logs each address and decides
+    // whether the frame driver can go in.
     void Run();
 
-    // TRUE when the frame driver's call site was located. Everything Menu
-    // Studio does hangs off it, so a false here means "do not load".
+    // The frame driver's call site was found. Everything hangs off it, so
+    // false means don't load.
     bool CriticalOk();
 
-    // Exact-membership test against the running build's Address Library.
-    // ⚠ NOT the same question as "REL::Relocation gave me an address".
-    // CommonLib's id2offset does a lower_bound and, on SE/AE, only fails when
-    // the id is past the END of the database - an id that is simply ABSENT
-    // resolves to its NEIGHBOUR's offset with no error at all. That silent
-    // wrong answer is the exact failure mode that makes a widened version gate
-    // dangerous, so every address we CALL is checked through here first.
+    // Whether the id is in this build's Address Library, as an absent one
+    // quietly resolves to its neighbour's address
     bool IdOk(std::uint64_t a_id);
     bool IdOk(const REL::RelocationID& a_id);
 
-    // Located call sites, relative to their containing function. 0 = absent,
-    // which callers must treat as "do not install this hook".
+    // The frame driver's call site inside Main::Update, 0 when not found
     std::ptrdiff_t DispatchCallOffset();
-    std::ptrdiff_t SmootherCallOffset();
-    std::ptrdiff_t CollisionTestCallOffset();
-    // The two devirtualized TESCamera::Update calls (AE; 0 on SE, where every
-    // caller goes through the vtable and the write_vfunc covers it alone).
-    std::ptrdiff_t CameraPlayerCallOffset();
-    std::ptrdiff_t CameraMasterCallOffset();
-    // The input pump's dispatch call (the FLICK-shared site; both builds).
-    std::ptrdiff_t InputPumpCallOffset();
 }

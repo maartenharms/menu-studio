@@ -1,20 +1,25 @@
 #pragma once
 
-// CommonLibSSE-NG umbrella headers (also pulls in <Windows.h>, spdlog, etc.).
 #include "RE/Skyrim.h"
 #include "SKSE/SKSE.h"
 
 #include <spdlog/sinks/basic_file_sink.h>
 
-// <windows.h> arrives through spdlog's file sink, not through the library
-// (CommonLibSSE-NG keeps Win32 behind REX::W32), and its GDI macro would
-// rename every GetObject the library declares to GetObjectW in the files
-// below. The .cpp files that include <Windows.h> themselves hit its include
-// guard here, so the macro stays gone.
+// Beyond what CommonLib brings in
+#include <deque>
+#include <map>
+#include <unordered_map>
+#include <unordered_set>
+
+// CommonLib keeps Win32 behind REX::W32, so it's brought in here once. Its GDI
+// macro would rename every GetObject CommonLib declares to GetObjectW.
+#include <Windows.h>
 #ifdef GetObject
 #    undef GetObject
 #endif
 
-// Matches the CommonLibSSE-NG template convention (""sv literals in the
-// auto-generated plugin declaration).
+#define FUCK_API_ENABLE_SIMPLEINI
+#include <SimpleIni.h>
+#include "FUCK/FUCK_API.h"
+
 using namespace std::literals;

@@ -2,29 +2,21 @@
 
 #include "VersionCheck.h"
 
-#include <Windows.h>  // the SEH vocabulary
-
-#include <cstdint>
-
 namespace MTB::BackdropImage {
 
     namespace {
 
-        // BSShaderTextureSet creation, the one REL surface here: SE 99886 is
-        // the ctor CommonLib mallocs behind, AE 107172 the engine's own
-        // Create. The same pair FR's TextureLoad gates on; IdOk first so an
-        // absent id degrades to "no image" instead of a fail-fast.
+        // The texture set's creation: SE's ctor, AE's Create, as Fitting Room
+        // uses. Checked first, so a missing id means no image rather than a crash.
         inline constexpr REL::RelocationID kCreateId{ 99886, 107172 };
 
-        // The set's loader: vfunc slot 38 fills an out NiPointer for one
-        // texture slot. The vendored header declares SetTexture on this slot
-        // with a storing signature the engine body does not have, so the call
-        // goes through the vtable with the real one.
+        // Vfunc 38 loads one slot into an out pointer. CommonLib declares it as
+        // SetTexture with the wrong signature, so it's called through the vtable.
         using LoadTexture_t = void(RE::BSTextureSet*, std::uint32_t,
                                    RE::NiPointer<RE::NiSourceTexture>&);
 
-        // A DDS is third-party bytes; the frame holds no C++ objects (MSVC
-        // forbids __try beside unwinding), the callee owns them all.
+        // A DDS is someone else's bytes, so it's guarded. No C++ objects in this
+        // frame, as MSVC won't mix __try with unwinding.
         __declspec(noinline) bool LoadTextureSEH(RE::BSTextureSet*                    a_set,
                                                  RE::NiPointer<RE::NiSourceTexture>* a_out,
                                                  std::uint32_t*                      a_code) {

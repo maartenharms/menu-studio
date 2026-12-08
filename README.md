@@ -1,8 +1,8 @@
 # Menu Studio
 
-Pauses the world when you open a menu in Skyrim and keeps your character live
-and posed in a clean studio. SKSE plugin for Special Edition and Anniversary
-Edition.
+Dresses the scene around your character in Skyrim's menus: a clean void, a
+stage, a background and studio lighting, over Show Player In Inventory's view.
+SKSE plugin for Special Edition and Anniversary Edition.
 
 https://www.nexusmods.com/skyrimspecialedition/mods/185362
 
@@ -21,11 +21,8 @@ https://www.nexusmods.com/skyrimspecialedition/mods/185362
 * [SKSE64](https://skse.silverlock.org/) for your runtime
 * [Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444)
 	* The SE or the AE database, whichever matches your game
-* One mod that puts your character in the menu, because Menu Studio stages that
-  view rather than adding it:
-	* [Show Player In Menus](https://www.nexusmods.com/skyrimspecialedition/mods/81291), or
-	* [Show Player In Inventory](https://www.nexusmods.com/skyrimspecialedition/mods/178689)
-* [FLICK](https://www.nexusmods.com/skyrimspecialedition/mods/181603), optional, for the in-game settings panel. Everything is configurable through the INI without it.
+* [Show Player In Inventory](https://www.nexusmods.com/skyrimspecialedition/mods/178689), latest, which puts your character in the menu for Menu Studio to dress
+* [FLICK](https://www.nexusmods.com/skyrimspecialedition/mods/181603), latest, which Menu Studio and Show Player In Inventory both run on
 
 ## Building
 

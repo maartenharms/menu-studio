@@ -457,8 +457,7 @@ def main():
                                       "skies", "placeholder.png"))
     else:
         lines = [l for l in lines if not l.startswith("thumb=")]
-    ini_path = os.path.join(args.out, "SKSE", "Plugins", "MenuStudio",
-                            "Backdrops", "harvested_skies.ini")
+    ini_path = os.path.join(args.out, "FUCKs", "Menu Studio", "backdrops", "harvested_skies.ini")
     os.makedirs(os.path.dirname(ini_path), exist_ok=True)
     with io.open(ini_path, "w", newline="\r\n") as f:
         f.write("\n".join(lines))

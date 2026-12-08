@@ -4,12 +4,9 @@
 
 #include "Settings.h"
 
-#include <algorithm>
-
 namespace {
-    // Linear ramp position + target; Value() applies the easing. With
-    // transitions disabled (or a zero duration) every entry point snaps,
-    // which is exactly the pre-F-12 behavior.
+    // A linear ramp, eased in Value(). With transitions off or no duration,
+    // everything snaps.
     float g_value = 0.0f;
     float g_target = 0.0f;
 
@@ -54,8 +51,7 @@ namespace MTB::Transition {
     }
 
     float Value() {
-        // Smoothstep: gentle takeoff and landing - the "sleek" half of the
-        // request; the fade itself is the "minimum" half.
+        // Smoothstep
         const float t = std::clamp(g_value, 0.0f, 1.0f);
         return t * t * (3.0f - 2.0f * t);
     }
